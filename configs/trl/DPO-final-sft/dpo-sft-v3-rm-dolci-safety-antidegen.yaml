@@ -17,8 +17,7 @@ llamafactory: null
 container:
   image: /gpfs/projects/ehpc533/containers/post-training-trlv1.17.1.sif
   bind_mounts:
-  - /gpfs/projects/ehpc533/users/hannan
-  - /gpfs/scratch/ehpc533/users/eit449746
+  - /gpfs/scratch/ehpc533/users/frei322049
   env_file: env/mn5.env
   path: /usr/local/bin:/usr/bin:/bin:/opt/venv/bin
 prefetch_assets: true
@@ -55,21 +54,22 @@ training:
   use_liger_kernel: false
   liger_kernel_config: null
 checkpointing:
-  # ~10% of 1-epoch steps: 1997 -> every 200 steps
-  # save_total_limit null = never rotate trainer ckpts; inference_* are
-  # weights-only (no optimizer) and are what you eval from.
+  # A training checkpoint each 250 steps, as in the SFT ablation runs. An inference
+  # checkpoint at ~10% of the steps (1997 -> each 200 steps) and at the last step.
+  # The 2 newest training checkpoints stay (for a restart). The inference checkpoints
+  # have the weights only (no optimizer), all stay, and are the ones for evaluation.
   save_strategy: steps
-  save_steps: 200
-  save_total_limit: null
+  save_steps: 250
+  save_total_limit: 2
   inference_checkpoint_steps: 200
   inference_checkpoint_path: inference_checkpoints
 data:
-  chat_template: PLACEHOLDER_TO_BE_REPLACED/chat_template.jinja
+  chat_template: qwen3
   num_proc: 16
   seed: 42
   datasets:
   - name: prelude-rm-hard-tau0.2-decontam
-    path: /gpfs/projects/ehpc533/users/hannan/data/prelude-reward-modeling-dpo/2_hard_tau0.2/preferences_dpo_decontam.parquet
+    path: /gpfs/scratch/ehpc533/users/frei322049/datasets/hannan-dpo/prelude-reward-modeling-dpo/2_hard_tau0.2/preferences_dpo_decontam.parquet
     data_dir: null
     subset: null
     split: train
@@ -77,20 +77,20 @@ data:
     transform: null
   - name: dolci-dpo-en-decontam
     path: parquet
-    data_dir: /gpfs/projects/ehpc533/users/hannan/data/Dolci-Instruct-DPO-translated/en_decontam
+    data_dir: /gpfs/scratch/ehpc533/users/frei322049/datasets/hannan-dpo/Dolci-Instruct-DPO-translated/en_decontam
     subset: null
     split: train
     weight: 0.5
     transform: null
   - name: safety-wildguardmix
-    path: /gpfs/projects/ehpc533/users/hannan/data/safety-offpolicy/wgm_preferences_dpo.parquet
+    path: /gpfs/scratch/ehpc533/users/frei322049/datasets/hannan-dpo/safety-offpolicy/wgm_preferences_dpo.parquet
     data_dir: null
     subset: null
     split: train
     weight: 1.0
     transform: null
   - name: anti-degeneration-run3
-    path: /gpfs/projects/ehpc533/users/hannan/data/anti-degeneration/preferences_dpo_decontam.parquet
+    path: /gpfs/scratch/ehpc533/users/frei322049/datasets/hannan-dpo/anti-degeneration/preferences_dpo_decontam.parquet
     data_dir: null
     subset: null
     split: train
@@ -166,5 +166,5 @@ debug:
   override_existing: false
   resume_check: false
 paths:
-  output_base: /gpfs/projects/ehpc533/users/hannan/finetuning/OELLM/DPO-final-sft/outputs
-  debug_base: /gpfs/projects/ehpc533/users/hannan/finetuning/OELLM/DPO-final-sft/outputs/debug
+  output_base: outputs_dpo_autoexp
+  debug_base: outputs_dpo_autoexp/debug
