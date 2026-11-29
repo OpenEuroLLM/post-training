@@ -1,0 +1,162 @@
+# DPO on the final SFT v2: Prelude-RM hard (decontaminated) + Dolci-EN (decontaminated) + WildGuardMix safety.
+# Base: PLACEHOLDER, set model.name_or_path, tokenizer_name_or_path and data.chat_template to the final SFT v2 checkpoint.
+# max_seq_length: 16384, 4 nodes x 4 GPUs
+#
+# RM/Dolci 50/50, matched to the Dolci-EN epoch (as the 246k run), plus the extra sets:
+#   weight_prelude = (0.5 * 246146) / 65824 = 1.869728366553233
+#   weight_dolci   = 0.5
+#   weight_safety  = 1.0  (5000 WildGuardMix pairs, not in Dolci)
+# -> ~251146 pairs, ceil(251146/128) = 1963 steps
+
+method: dpo
+run_name: dpo-sft-v2-rm-dolci-safety-16k
+offline: true
+backend: trl
+llamafactory: null
+container:
+  image: /gpfs/projects/ehpc533/containers/post-training-trlv1.17.1.sif
+  bind_mounts:
+  - /gpfs/projects/ehpc533/users/hannan
+  - /gpfs/scratch/ehpc533/users/eit449746
+  env_file: env/mn5.env
+  path: /usr/local/bin:/usr/bin:/bin:/opt/venv/bin
+prefetch_assets: true
+model:
+  name_or_path: PLACEHOLDER_TO_BE_REPLACED
+  attn_implementation: flash_attention_3
+  dtype: bfloat16
+  revision: null
+  tokenizer_name_or_path: PLACEHOLDER_TO_BE_REPLACED
+  tokenizer_revision: null
+training:
+  max_steps: null
+  num_train_epochs: 1.0
+  num_training_samples: null
+  num_training_tokens: null
+  learning_rate: 1.0e-06
+  effective_batch_size: 128
+  per_device_train_batch_size: 1
+  warmup_steps: 0.03
+  lr_scheduler_type: cosine
+  lr_scheduler_kwargs: null
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  weight_decay: 0.0
+  adam_epsilon: 1.0e-08
+  gradient_checkpointing: false
+  gradient_checkpointing_kwargs:
+    use_reentrant: false
+    determinism_check: default
+    debug: false
+    early_stop: false
+  bf16: true
+  seed: 42
+  use_liger_kernel: false
+  liger_kernel_config: null
+checkpointing:
+  # ~10% of 1-epoch steps: 1963 -> every 196 steps
+  # save_total_limit null = never rotate trainer ckpts; inference_* are
+  # weights-only (no optimizer) and are what you eval from.
+  save_strategy: steps
+  save_steps: 196
+  save_total_limit: null
+  inference_checkpoint_steps: 196
+  inference_checkpoint_path: inference_checkpoints
+data:
+  chat_template: PLACEHOLDER_TO_BE_REPLACED/chat_template.jinja
+  num_proc: 16
+  seed: 42
+  datasets:
+  - name: prelude-rm-hard-tau0.2-decontam
+    path: /gpfs/projects/ehpc533/users/hannan/data/prelude-reward-modeling-dpo/2_hard_tau0.2/preferences_dpo_decontam.parquet
+    data_dir: null
+    subset: null
+    split: train
+    weight: 1.869728366553233
+    transform: null
+  - name: dolci-dpo-en-decontam
+    path: parquet
+    data_dir: /gpfs/projects/ehpc533/users/hannan/data/Dolci-Instruct-DPO-translated/en_decontam
+    subset: null
+    split: train
+    weight: 0.5
+    transform: null
+  - name: safety-wildguardmix
+    path: /gpfs/projects/ehpc533/users/hannan/data/safety-offpolicy/wgm_preferences_dpo.parquet
+    data_dir: null
+    subset: null
+    split: train
+    weight: 1.0
+    transform: null
+thinking_conditioning:
+  enable: false
+  default_mode_omission_probability: 0.5
+sft:
+  max_seq_length: 4096
+  packing: true
+  dataset_num_proc: null
+  truncated_span_action: warn
+dpo:
+  beta: 0.01
+  loss_type: sigmoid
+  ref_model_name_or_path: null
+  max_seq_length: 16384
+  dataset_num_proc: 16
+  precompute_ref_log_probs: true
+  precompute_ref_batch_size: null
+deepspeed: null
+fsdp:
+  version: 2
+  sharding_strategy: FULL_SHARD
+  auto_wrap_policy: TRANSFORMER_BASED_WRAP
+  transformer_layer_cls_to_wrap: null
+  min_num_params: null
+  backward_prefetch: BACKWARD_PRE
+  forward_prefetch: false
+  state_dict_type: SHARDED_STATE_DICT
+  use_orig_params: true
+  offload_params: false
+  cpu_ram_efficient_loading: false
+  sync_module_states: true
+  activation_checkpointing: true
+accelerate:
+  mixed_precision: bf16
+  use_deepspeed: true
+  deepspeed_multinode_launcher: standard
+  same_network: true
+  rdzv_backend: static
+  dynamo_backend: 'no'
+logging:
+  report_to:
+  - wandb
+  - tensorboard
+  wandb_project: instruction-tuning
+  logging_steps: 10
+  include_num_input_tokens_seen: non_padding
+slurm:
+  partition: acc
+  account: ehpc533
+  qos: acc_ehpc
+  exclude: null
+  num_nodes: 4
+  gpus_per_node: 4
+  cpus_per_task: 80
+  cpus_per_gpu: null
+  mem: null
+  wall_time: 2-00:00:00
+  job_name: dpo-v2-rds
+  signal_time_seconds: 300
+  max_failures: 0
+  modules:
+  - EB/apps
+  - CUDA/12.4.0
+  - gcc/12.3.0
+  - singularity
+  module_purge: false
+debug:
+  enabled: false
+  override_existing: false
+  resume_check: false
+paths:
+  output_base: /gpfs/projects/ehpc533/users/hannan/finetuning/OELLM/DPO-final-sft/outputs
+  debug_base: /gpfs/projects/ehpc533/users/hannan/finetuning/OELLM/DPO-final-sft/outputs/debug
