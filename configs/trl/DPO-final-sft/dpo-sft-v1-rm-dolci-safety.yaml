@@ -149,9 +149,8 @@ slurm:
   signal_time_seconds: 300
   max_failures: 0
   modules:
-  - EB/apps
-  - CUDA/12.4.0
-  - gcc/12.3.0
+  - cuda/12.6
+  - gcc/11.4.0
   - singularity
   module_purge: false
 debug:
