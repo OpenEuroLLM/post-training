@@ -104,7 +104,7 @@ dpo:
   max_seq_length: 16384
   dataset_num_proc: 16
   precompute_ref_log_probs: true
-  precompute_ref_batch_size: null
+  precompute_ref_batch_size: 6  # pairs for each GPU in the precompute pass (null would be 1)
 deepspeed: null
 fsdp:
   version: 2
