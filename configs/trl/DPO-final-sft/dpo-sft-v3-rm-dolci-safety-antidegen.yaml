@@ -1,6 +1,7 @@
 # DPO on the final SFT v3: Prelude-RM hard (decontaminated) + Dolci-EN (decontaminated) + WildGuardMix safety + anti-degeneration pairs.
-# Base: PLACEHOLDER, set model.name_or_path, tokenizer_name_or_path and data.chat_template to the final SFT v3 checkpoint.
-# max_seq_length: 16384, 4 nodes x 4 GPUs
+# Base: the final inference checkpoint of SFT v3 (sft-ablation-run3-no-instruct, step-47926).
+# The tokenizer is the one in that checkpoint. The chat template is qwen3, as in the SFT runs.
+# max_seq_length: 16384, 8 nodes x 4 GPUs.
 #
 # RM/Dolci 50/50, matched to the Dolci-EN epoch (as the 246k run), plus the extra sets:
 #   weight_prelude = (0.5 * 246146) / 65824 = 1.869728366553233
@@ -22,11 +23,11 @@ container:
   path: /usr/local/bin:/usr/bin:/bin:/opt/venv/bin
 prefetch_assets: true
 model:
-  name_or_path: PLACEHOLDER_TO_BE_REPLACED
+  name_or_path: /gpfs/scratch/ehpc533/users/frei322049/post-training/outputs_sft/sft-ablation-run3-no-instruct/inference_checkpoints/step-47926
   attn_implementation: flash_attention_3
   dtype: bfloat16
   revision: null
-  tokenizer_name_or_path: PLACEHOLDER_TO_BE_REPLACED
+  tokenizer_name_or_path: /gpfs/scratch/ehpc533/users/frei322049/post-training/outputs_sft/sft-ablation-run3-no-instruct/inference_checkpoints/step-47926
   tokenizer_revision: null
 training:
   max_steps: null
@@ -146,7 +147,7 @@ slurm:
   account: ehpc533
   qos: acc_ehpc
   exclude: null
-  num_nodes: 4
+  num_nodes: 8
   gpus_per_node: 4
   cpus_per_task: 80
   cpus_per_gpu: null
