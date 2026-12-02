@@ -214,6 +214,25 @@ class TRLBackend(Backend):
 
         t = config.training
 
+        gc_kwargs = t.gradient_checkpointing_kwargs
+        if gc_kwargs is not None and gc_kwargs.selective:
+            # Only TRL's SFTTrainer reads the key; the other trainers would send it to
+            # torch.utils.checkpoint, which rejects it.
+            if config.method != "sft":
+                raise ValueError(
+                    "training.gradient_checkpointing_kwargs.selective requires method=sft."
+                )
+            if not t.gradient_checkpointing:
+                raise ValueError(
+                    "training.gradient_checkpointing_kwargs.selective requires "
+                    "training.gradient_checkpointing: true."
+                )
+            if gc_kwargs.use_reentrant:
+                raise ValueError(
+                    "training.gradient_checkpointing_kwargs.selective requires "
+                    "use_reentrant: false."
+                )
+
         if t.effective_batch_size <= 0:
             raise ValueError("training.effective_batch_size must be positive.")
         if t.per_device_train_batch_size <= 0:

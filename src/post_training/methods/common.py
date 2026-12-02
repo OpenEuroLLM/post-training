@@ -179,6 +179,40 @@ def check_fsdp_runtime(config: PostTrainingConfig) -> None:
         )
 
 
+_SELECTIVE_CHECKPOINTING_MIN_TRL = "1.15.0"
+
+
+def build_gradient_checkpointing_kwargs(config: PostTrainingConfig) -> dict[str, Any] | None:
+    """Return the ``gradient_checkpointing_kwargs`` for ``TrainingArguments``.
+
+    ``selective`` is a TRL key: ``SFTTrainer`` (TRL >= 1.15.0) reads it and removes
+    it. All other keys go to ``torch.utils.checkpoint.checkpoint``, which rejects a
+    key that it does not know. So ``selective`` is sent only when it is true, and
+    only after a check that the installed TRL knows it. The check runs here, in the
+    job phase, because the container's TRL can differ from the login node's.
+    """
+    gc_kwargs = config.training.gradient_checkpointing_kwargs
+    if gc_kwargs is None:
+        return None
+    kwargs = dataclasses.asdict(gc_kwargs)
+    if not kwargs.pop("selective"):
+        return kwargs
+
+    from importlib.metadata import version
+
+    from packaging.version import Version
+
+    trl_version = version("trl")
+    if Version(trl_version) < Version(_SELECTIVE_CHECKPOINTING_MIN_TRL):
+        raise RuntimeError(
+            "training.gradient_checkpointing_kwargs.selective needs trl >= "
+            f"{_SELECTIVE_CHECKPOINTING_MIN_TRL}; found {trl_version}. Use a container with a "
+            "newer TRL or set selective: false."
+        )
+    logger.info("Selective activation checkpointing is on: the attention output is saved.")
+    return {**kwargs, "selective": True}
+
+
 def build_common_training_kwargs(
     config: PostTrainingConfig,
     run_dir: Path,
@@ -232,11 +266,7 @@ def build_common_training_kwargs(
             }
         ),
         gradient_checkpointing=t.gradient_checkpointing,
-        gradient_checkpointing_kwargs=(
-            None
-            if t.gradient_checkpointing_kwargs is None
-            else dataclasses.asdict(t.gradient_checkpointing_kwargs)
-        ),
+        gradient_checkpointing_kwargs=build_gradient_checkpointing_kwargs(config),
         use_liger_kernel=t.use_liger_kernel,
         liger_kernel_config=(
             None

@@ -72,6 +72,11 @@ class GradientCheckpointingKwargs:
     determinism_check: str = "default"
     debug: bool = False
     early_stop: bool = True
+    # Selective activation checkpointing (method 'sft', TRL >= 1.15.0): save the
+    # output of the attention operation in the forward pass, so the backward pass
+    # does not compute the attention again. Costs one tensor of the hidden size for
+    # each layer. This is a TRL key, not a torch one: it is sent only when true.
+    selective: bool = False
 
 
 @dataclass
