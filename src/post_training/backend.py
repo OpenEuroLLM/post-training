@@ -215,6 +215,11 @@ class TRLBackend(Backend):
         t = config.training
 
         gc_kwargs = t.gradient_checkpointing_kwargs
+        if gc_kwargs is not None and gc_kwargs.selective_save_modules and not gc_kwargs.selective:
+            raise ValueError(
+                "training.gradient_checkpointing_kwargs.selective_save_modules requires "
+                "selective: true."
+            )
         if gc_kwargs is not None and gc_kwargs.selective:
             # Only TRL's SFTTrainer reads the key; the other trainers would send it to
             # torch.utils.checkpoint, which rejects it.

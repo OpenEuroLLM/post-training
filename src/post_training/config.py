@@ -77,6 +77,13 @@ class GradientCheckpointingKwargs:
     # does not compute the attention again. Costs one tensor of the hidden size for
     # each layer. This is a TRL key, not a torch one: it is sent only when true.
     selective: bool = False
+    # With `selective: true`: linear modules of each decoder layer whose output is
+    # also saved, by the last part of the module name (for example ["down_proj"]).
+    # Costs one tensor of the module's output size for each layer and module. Use
+    # with FSDP, where `early_stop` must be false; with `early_stop: true` torch
+    # already skips the second computation of `down_proj`. A key of this repo, not
+    # of TRL or torch: it is never sent on.
+    selective_save_modules: list[str] = field(default_factory=list)
 
 
 @dataclass
