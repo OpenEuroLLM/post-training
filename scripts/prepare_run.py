@@ -201,6 +201,11 @@ def prepare(args, overrides: list[str]) -> dict[str, object]:
     """Check the config, prepare the run directory, and return the result."""
     overrides = [*overrides, *_owned_overrides(args.config, overrides, args)]
     config = PostTrainingConfig.load(args.config, overrides)
+    # From the file or from the orchestrator. A count below 1 gives a wrong or no world size.
+    for name, key in _OWNED_KEYS.items():
+        value = getattr(config.slurm, name)
+        if value < 1:
+            raise ValueError(f"{key} must be 1 or more, but it is {value}.")
 
     if not config.run_name:
         raise ValueError(

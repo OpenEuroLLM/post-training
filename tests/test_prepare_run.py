@@ -223,6 +223,47 @@ def test_override_of_an_owned_key_is_an_error(tmp_path, run):
     assert not (tmp_path / "outputs").exists()
 
 
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ("--num-nodes", 0, "--gpus-per-node", 4),
+            "slurm.num_nodes must be 1 or more, but it is 0",
+        ),
+        (("--num-nodes", -2, "--gpus-per-node", 4), "slurm.num_nodes must be 1 or more"),
+        (("--num-nodes", 2, "--gpus-per-node", 0), "slurm.gpus_per_node must be 1 or more"),
+        (("--num-nodes", 2, "--gpus-per-node", -4), "slurm.gpus_per_node must be 1 or more"),
+    ],
+)
+@pytest.mark.parametrize("check", [(), ("--check",)])
+def test_count_below_one_from_the_orchestrator_is_an_error(tmp_path, run, args, message, check):
+    config_path = _write_config(tmp_path)
+
+    code, result, err = run("--config", config_path, *args, *check)
+
+    assert code == 1
+    assert result is None
+    assert message in err
+    assert not (tmp_path / "outputs").exists()
+
+
+@pytest.mark.parametrize(
+    ("slurm", "key"),
+    [
+        ({"num_nodes": 0, "gpus_per_node": 4}, "slurm.num_nodes"),
+        ({"num_nodes": 2, "gpus_per_node": -4}, "slurm.gpus_per_node"),
+    ],
+)
+def test_count_below_one_in_the_file_is_an_error(tmp_path, run, slurm, key):
+    config_path = _write_config(tmp_path, slurm=slurm)
+
+    code, result, err = run("--config", config_path, "--check")
+
+    assert code == 1
+    assert result is None
+    assert f"{key} must be 1 or more" in err
+
+
 def test_inexact_gradient_accumulation_is_an_error_before_any_write(tmp_path, run):
     config_path = _write_config(tmp_path)
 
