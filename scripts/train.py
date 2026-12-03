@@ -41,6 +41,7 @@ import argparse
 import json
 import logging
 import os
+import pickle
 import re
 import struct
 import sys
@@ -142,12 +143,38 @@ def _safetensors_is_whole(path: Path) -> bool:
     return path.stat().st_size == 8 + header_size + data_size
 
 
+def _distributed_checkpoint_is_whole(directory: Path) -> bool:
+    """Whether a ``torch.distributed.checkpoint`` directory has all the bytes that its metadata declares.
+
+    FSDP with ``SHARDED_STATE_DICT`` saves the model and the optimizer in this format:
+    each rank writes its shards to ``__<rank>_0.distcp``, then rank 0 writes
+    ``.metadata`` with the file, the offset and the length of each entry.
+    """
+    from torch.distributed.checkpoint import FileSystemReader
+
+    try:
+        metadata = FileSystemReader(str(directory)).read_metadata()
+    except (OSError, EOFError, pickle.UnpicklingError):
+        return False
+    necessary_size: dict[str, int] = {}
+    for info in metadata.storage_data.values():
+        end = info.offset + info.length
+        necessary_size[info.relative_path] = max(necessary_size.get(info.relative_path, 0), end)
+    for relative_path, size in necessary_size.items():
+        file = directory / relative_path
+        if not file.is_file() or file.stat().st_size < size:
+            return False
+    return True
+
+
 def _is_complete_checkpoint(checkpoint: Path, world_size: int | None = None) -> bool:
     """Whether the Trainer finished the save of this checkpoint.
 
     A job that stops during a save leaves a directory that cannot be loaded. The
     Trainer writes ``trainer_state.json`` last. A truncated ``torch.save`` file is
-    not a valid zip archive, and a truncated safetensors file is too short.
+    not a valid zip archive, and a truncated safetensors file is too short. A
+    distributed checkpoint of FSDP must have each shard file of its metadata, in
+    full length.
 
     With DeepSpeed ZeRO, each rank writes the file of its optimizer state itself.
     Rank 0 does not wait for the other ranks before it writes ``trainer_state.json``,
@@ -159,14 +186,27 @@ def _is_complete_checkpoint(checkpoint: Path, world_size: int | None = None) -> 
     except (OSError, ValueError):
         return False
     zero_ranks = set()
+    distributed_dirs = set()
     for file in checkpoint.rglob("*"):
-        if file.suffix in (".pt", ".pth") and not zipfile.is_zipfile(file):
+        # .bin: the model and optimizer files of FSDP with FULL_STATE_DICT.
+        if file.suffix in (".pt", ".pth", ".bin") and not zipfile.is_zipfile(file):
             return False
         if file.suffix == ".safetensors" and not _safetensors_is_whole(file):
             return False
+        if file.suffix == ".distcp" or file.name == ".metadata":
+            distributed_dirs.add(file.parent)
         match = _ZERO_OPTIMIZER_FILE_RE.search(file.name)
         if match:
             zero_ranks.add(int(match.group(1)))
+    for directory in sorted(distributed_dirs):
+        if not _distributed_checkpoint_is_whole(directory):
+            logger.warning(
+                "Checkpoint %s: the distributed checkpoint %s has no metadata, or a shard "
+                "file of it is absent or too short.",
+                checkpoint,
+                directory.name,
+            )
+            return False
     if zero_ranks:
         expected = world_size if world_size is not None else max(zero_ranks) + 1
         if zero_ranks != set(range(expected)):

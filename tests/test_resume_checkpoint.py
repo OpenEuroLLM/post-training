@@ -139,3 +139,77 @@ def test_checkpoint_without_deepspeed_files_does_not_need_the_world_size(tmp_pat
     checkpoint = _write_checkpoint(tmp_path, 250, ranks=())
 
     assert train._last_complete_checkpoint(tmp_path, world_size=32) == str(checkpoint)
+
+
+# ---------------------------------------------------------------------------
+# FSDP: distributed checkpoints (SHARDED_STATE_DICT) and .bin files (FULL_STATE_DICT)
+# ---------------------------------------------------------------------------
+
+_FSDP_DIRS = ("pytorch_model_fsdp_0", "optimizer_0")
+
+
+def _write_fsdp_checkpoint(checkpoints_dir: Path, step: int, *, sharded: bool = True) -> Path:
+    """Write the files of an FSDP Trainer checkpoint that the check reads."""
+    checkpoint = checkpoints_dir / f"checkpoint-{step}"
+    checkpoint.mkdir(parents=True)
+    if sharded:
+        import torch
+        import torch.distributed.checkpoint as dist_cp
+
+        for name in _FSDP_DIRS:
+            dist_cp.save(
+                {"w": torch.zeros(16), "step": step},
+                storage_writer=dist_cp.FileSystemWriter(str(checkpoint / name)),
+            )
+    else:
+        _write_torch_file(checkpoint / "pytorch_model_fsdp.bin")
+        _write_torch_file(checkpoint / "optimizer.bin")
+    _write_torch_file(checkpoint / "rng_state_0.pth")
+    (checkpoint / "trainer_state.json").write_text(json.dumps({"global_step": step}))
+    return checkpoint
+
+
+def test_complete_fsdp_sharded_checkpoint_is_selected(tmp_path):
+    _write_fsdp_checkpoint(tmp_path, 250)
+    newest = _write_fsdp_checkpoint(tmp_path, 500)
+
+    assert train._last_complete_checkpoint(tmp_path, world_size=4) == str(newest)
+
+
+@pytest.mark.parametrize("directory", _FSDP_DIRS)
+def test_fsdp_checkpoint_with_a_truncated_shard_is_ignored(tmp_path, directory):
+    older = _write_fsdp_checkpoint(tmp_path, 250)
+    _truncate(_write_fsdp_checkpoint(tmp_path, 500) / directory / "__0_0.distcp")
+
+    assert train._last_complete_checkpoint(tmp_path) == str(older)
+
+
+@pytest.mark.parametrize("directory", _FSDP_DIRS)
+@pytest.mark.parametrize("absent", ["__0_0.distcp", ".metadata"])
+def test_fsdp_checkpoint_without_a_shard_or_the_metadata_is_ignored(tmp_path, directory, absent):
+    older = _write_fsdp_checkpoint(tmp_path, 250)
+    (_write_fsdp_checkpoint(tmp_path, 500) / directory / absent).unlink()
+
+    assert train._last_complete_checkpoint(tmp_path) == str(older)
+
+
+def test_fsdp_checkpoint_with_truncated_metadata_is_ignored(tmp_path):
+    older = _write_fsdp_checkpoint(tmp_path, 250)
+    _truncate(_write_fsdp_checkpoint(tmp_path, 500) / "optimizer_0" / ".metadata")
+
+    assert train._last_complete_checkpoint(tmp_path) == str(older)
+
+
+def test_complete_fsdp_full_state_checkpoint_is_selected(tmp_path):
+    _write_fsdp_checkpoint(tmp_path, 250, sharded=False)
+    newest = _write_fsdp_checkpoint(tmp_path, 500, sharded=False)
+
+    assert train._last_complete_checkpoint(tmp_path) == str(newest)
+
+
+@pytest.mark.parametrize("truncated", ["pytorch_model_fsdp.bin", "optimizer.bin"])
+def test_fsdp_checkpoint_with_a_truncated_bin_file_is_ignored(tmp_path, truncated):
+    older = _write_fsdp_checkpoint(tmp_path, 250, sharded=False)
+    _truncate(_write_fsdp_checkpoint(tmp_path, 500, sharded=False) / truncated)
+
+    assert train._last_complete_checkpoint(tmp_path) == str(older)
