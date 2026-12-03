@@ -239,8 +239,7 @@ class TRLBackend(Backend):
                 )
             if gc_kwargs.debug:
                 raise ValueError(
-                    "training.gradient_checkpointing_kwargs.selective requires "
-                    "debug: false."
+                    "training.gradient_checkpointing_kwargs.selective requires debug: false."
                 )
 
         if t.effective_batch_size <= 0:
