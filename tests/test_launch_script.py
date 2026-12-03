@@ -142,7 +142,10 @@ def _run_launch_script(tmp_path, config, run_dir, step_env):
         stubs / "singularity",
         f'while [ "$1" != "{config.container.image}" ]; do shift; done\nshift\nexec "$@"\n',
     )
-    _write_stub(stubs / "accelerate", 'echo "ACCELERATE $*"\necho "UMASK $(umask)"\n')
+    _write_stub(
+        stubs / "accelerate",
+        'echo "ACCELERATE $*"\nprintf "ARG %s\\n" "$@"\necho "UMASK $(umask)"\n',
+    )
     config.container.path = f"{stubs}:/usr/bin:/bin"
 
     script = render_trl_launch_script(config, run_dir, str(run_dir / "config.yaml"))
@@ -181,6 +184,16 @@ def test_launch_script_uses_the_step_layout(tmp_path, config, run_dir):
     assert f"--main_process_port {29500 + (1000 + 7) % 2000} " in command
     assert f"scripts/train.py --config {run_dir / 'config.yaml'}" in command
     assert "UMASK 0002" in result.stdout
+
+
+def test_launch_script_passes_a_config_path_with_a_space_as_one_argument(tmp_path, config):
+    run_dir = tmp_path / "post training" / "my-run"
+    run_dir.mkdir(parents=True)
+
+    result = _run_launch_script(tmp_path, config, run_dir, _STEP_ENV)
+
+    assert result.returncode == 0, result.stderr
+    assert f"ARG {run_dir / 'config.yaml'}" in result.stdout.splitlines()
 
 
 def test_launch_script_rejects_a_different_node_count(tmp_path, config, run_dir):
@@ -239,7 +252,7 @@ def test_render_for_run_dir_only_adds_launch_files(prepared_run_dir):
     assert script == prepared_run_dir / "slurm" / "launch.sh"
     assert set(after) - set(before) == {"slurm", "slurm/launch.sh", "slurm/launch.env"}
     assert all(after[name] == content for name, content in before.items())
-    assert f"--config {prepared_run_dir / 'config.yaml'}" in script.read_text()
+    assert f'--config \\"{prepared_run_dir / "config.yaml"}\\"' in script.read_text()
 
 
 def test_render_for_run_dir_tokenize_only_uses_one_gpu(prepared_run_dir):

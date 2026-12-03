@@ -134,5 +134,5 @@ exec singularity exec --nv \
 {% endif %}      --rdzv_backend {{ rdzv_backend }} \
       --max_restarts 0 \
       --role \$(hostname -s): \
-      scripts/train.py --config {{ config_path }}{% if tokenize_only %} --tokenize-only{% endif %}
+      scripts/train.py --config \"{{ config_path }}\"{% if tokenize_only %} --tokenize-only{% endif %}
   "
