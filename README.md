@@ -535,7 +535,7 @@ You must specify exactly one determining factor for training duration in the `tr
 | `cosine_warmup_with_min_lr` | exactly one of `min_lr`, `min_lr_rate`; `warmup_lr_rate`, `num_cycles` |
 | `warmup_stable_decay` | `num_decay_steps` (required), `decay_type`, `warmup_type`, `min_lr_ratio`, `num_cycles` |
 
-**Warmup-stable-decay (WSD).** The LR warms up, stays at `learning_rate`, then decays to `min_lr_ratio * learning_rate` over the last `num_decay_steps` steps. Like `warmup_steps`, a value in (0, 1) is a ratio of the training steps and a value >= 1 is an absolute step count. A ratio needs a step budget that is known before training (`max_steps`, `num_training_samples`, or `num_training_tokens`); with `num_train_epochs`, give an absolute count. `warmup_type` and `decay_type` are `linear`, `cosine` (default for decay), or `1-sqrt`. Note: with `min_lr_ratio > 0`, `transformers` starts the warmup at `min_lr_ratio * learning_rate`, not at 0.
+**Warmup-stable-decay (WSD).** The LR warms up, stays at `learning_rate`, then decays to `min_lr_ratio * learning_rate` over the last `num_decay_steps` steps. Like `warmup_steps`, a value in (0, 1) is a ratio of the training steps and a value >= 1 is an absolute step count. A ratio needs a step budget that is known before training (`max_steps`, `num_training_samples`, or `num_training_tokens`); with `num_train_epochs`, give an absolute count. Warmup + decay must fit in the run: this is checked at submission, or at the start of training with `num_train_epochs`. `warmup_type` and `decay_type` are `linear`, `cosine` (default for decay), or `1-sqrt`. Note: with `min_lr_ratio > 0`, `transformers` starts the warmup at `min_lr_ratio * learning_rate`, not at 0.
 
 ```yaml
 training:

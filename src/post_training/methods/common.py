@@ -17,6 +17,7 @@ from transformers import AutoTokenizer
 from transformers.integrations import WandbCallback
 
 from post_training.callbacks.inference_checkpoint import InferenceCheckpointCallback
+from post_training.callbacks.lr_schedule_check import WSDBudgetCheckCallback
 from post_training.callbacks.mfu import MFUCallback
 from post_training.callbacks.resume_check import ResumeCheckCallback
 from post_training.callbacks.throughput import ThroughputCallback
@@ -326,6 +327,9 @@ def build_callbacks(config: PostTrainingConfig, run_dir: Path) -> list:
 
     if config.debug.resume_check:
         callbacks.append(ResumeCheckCallback())
+
+    if config.training.lr_scheduler_type == "warmup_stable_decay":
+        callbacks.append(WSDBudgetCheckCallback())
 
     return callbacks
 

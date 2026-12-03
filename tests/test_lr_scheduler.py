@@ -12,8 +12,9 @@ import yaml
 from transformers import Trainer
 from trl import SFTConfig
 
+from post_training.callbacks.lr_schedule_check import WSDBudgetCheckCallback
 from post_training.config import PostTrainingConfig
-from post_training.methods.common import build_common_training_kwargs
+from post_training.methods.common import build_callbacks, build_common_training_kwargs
 from post_training.utils.lr_scheduler import LR_SCHEDULER_KWARGS, describe_lr_scheduler
 
 PEAK_LR = 1.0e-3
@@ -238,6 +239,15 @@ def test_cosine_with_restarts_num_cycles_is_int(tmp_path, monkeypatch):
             "does not accept",
         ),
         ({"lr_scheduler_type": "cosine_with_min_lr"}, "exactly one of"),
+        # transformers uses lr_end=1e-7 when it is not set, and rejects it in the job.
+        (
+            {"learning_rate": 1.0e-8, "lr_scheduler_type": "polynomial"},
+            "uses lr_end=1e-07 by default",
+        ),
+        (
+            {"learning_rate": 1.0e-7, "lr_scheduler_type": "polynomial"},
+            "uses lr_end=1e-07 by default",
+        ),
         (
             {
                 "lr_scheduler_type": "cosine_with_min_lr",
@@ -302,3 +312,85 @@ def test_cosine_with_restarts_num_cycles_is_int(tmp_path, monkeypatch):
 def test_invalid_scheduler_config_is_rejected(tmp_path, training, error):
     with pytest.raises(ValueError, match=error):
         _load(tmp_path, training)
+
+
+def test_polynomial_with_a_low_learning_rate_builds_with_an_explicit_lr_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORLD_SIZE", "1")
+    config = _load(
+        tmp_path,
+        {
+            "learning_rate": 1.0e-8,
+            "lr_scheduler_type": "polynomial",
+            "lr_scheduler_kwargs": {"lr_end": 0.0},
+        },
+    )
+
+    scheduler = _build_scheduler(tmp_path, config, num_training_steps=100)
+
+    assert _lrs(scheduler, 100)[-1] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# WSD with num_train_epochs: the budget check in the job
+# ---------------------------------------------------------------------------
+
+
+def _wsd_epochs_args(tmp_path, monkeypatch, warmup_steps=0):
+    """Return the config and the TrainingArguments of an epoch-based WSD run (50 decay steps)."""
+    monkeypatch.setenv("WORLD_SIZE", "1")
+    config = _load(
+        tmp_path,
+        {
+            "num_train_epochs": 1,
+            "warmup_steps": warmup_steps,
+            "lr_scheduler_type": "warmup_stable_decay",
+            "lr_scheduler_kwargs": {"num_decay_steps": 50},
+        },
+    )
+    kwargs = build_common_training_kwargs(config, tmp_path)
+    args = SFTConfig(
+        output_dir=str(tmp_path / "out"),
+        num_train_epochs=1,
+        warmup_steps=kwargs["warmup_steps"],
+        lr_scheduler_type=kwargs["lr_scheduler_type"],
+        lr_scheduler_kwargs=kwargs["lr_scheduler_kwargs"],
+        bf16=False,
+        use_cpu=True,
+        report_to="none",
+    )
+    return config, args
+
+
+def test_wsd_callback_is_added_only_for_wsd(tmp_path, monkeypatch):
+    config, _ = _wsd_epochs_args(tmp_path, monkeypatch)
+    linear = _load(tmp_path, {"lr_scheduler_type": "linear"})
+
+    def has_check(cfg):
+        return any(isinstance(cb, WSDBudgetCheckCallback) for cb in build_callbacks(cfg, tmp_path))
+
+    assert has_check(config)
+    assert not has_check(linear)
+
+
+def test_wsd_epochs_run_shorter_than_the_decay_is_stopped_at_the_start(tmp_path, monkeypatch):
+    _, args = _wsd_epochs_args(tmp_path, monkeypatch)
+    state = SimpleNamespace(max_steps=20)  # the Trainer derived 20 steps from the dataset
+
+    with pytest.raises(
+        ValueError, match=r"decay \(50 steps\) is longer than the training run \(20"
+    ):
+        WSDBudgetCheckCallback().on_train_begin(args, state, None)
+
+
+def test_wsd_epochs_run_counts_the_warmup_ratio(tmp_path, monkeypatch):
+    _, args = _wsd_epochs_args(tmp_path, monkeypatch, warmup_steps=0.6)
+    state = SimpleNamespace(max_steps=100)
+
+    with pytest.raises(ValueError, match=r"warmup \(60 steps\) \+ decay \(50 steps\)"):
+        WSDBudgetCheckCallback().on_train_begin(args, state, None)
+
+
+def test_wsd_epochs_run_that_fits_passes(tmp_path, monkeypatch):
+    _, args = _wsd_epochs_args(tmp_path, monkeypatch, warmup_steps=0.1)
+
+    WSDBudgetCheckCallback().on_train_begin(args, SimpleNamespace(max_steps=100), None)

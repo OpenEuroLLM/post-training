@@ -49,6 +49,10 @@ LR_SCHEDULER_KWARGS: dict[str, frozenset[str]] = {
 # Warmup and decay shapes that transformers' get_wsd_schedule accepts.
 WSD_SHAPES = ("linear", "cosine", "1-sqrt")
 
+# The lr_end default of transformers' get_polynomial_decay_schedule_with_warmup,
+# which rejects an lr_end that is not smaller than the learning rate.
+POLYNOMIAL_DEFAULT_LR_END = 1e-7
+
 
 def _set_kwargs(training: TrainingConfig) -> dict[str, Any]:
     """Return the lr_scheduler_kwargs fields that are set (not ``None``)."""
@@ -126,11 +130,19 @@ def validate_lr_scheduler(config: PostTrainingConfig) -> None:
             "training.lr_scheduler_kwargs.min_lr or training.lr_scheduler_kwargs.min_lr_rate."
         )
 
-    if "lr_end" in kwargs and not 0 <= kwargs["lr_end"] < t.learning_rate:
-        raise ValueError(
-            "training.lr_scheduler_kwargs.lr_end must be non-negative and smaller than "
-            "training.learning_rate."
-        )
+    if name == "polynomial":
+        lr_end = kwargs.get("lr_end", POLYNOMIAL_DEFAULT_LR_END)
+        if not 0 <= lr_end < t.learning_rate:
+            if "lr_end" in kwargs:
+                raise ValueError(
+                    "training.lr_scheduler_kwargs.lr_end must be non-negative and smaller than "
+                    "training.learning_rate."
+                )
+            raise ValueError(
+                f"lr_scheduler_type='polynomial' uses lr_end={POLYNOMIAL_DEFAULT_LR_END} by "
+                f"default, which is not smaller than training.learning_rate "
+                f"({t.learning_rate}). Set training.lr_scheduler_kwargs.lr_end to a smaller value."
+            )
     if "power" in kwargs and kwargs["power"] <= 0:
         raise ValueError("training.lr_scheduler_kwargs.power must be positive.")
 
@@ -165,6 +177,7 @@ def _validate_wsd(config: PostTrainingConfig, kwargs: dict[str, Any]) -> None:
     total = config.resolve_max_steps()
     if total is None:
         # Epoch-based training: the step count is known only inside the Trainer.
+        # WSDBudgetCheckCallback does the budget check there.
         if decay < 1:
             raise ValueError(
                 "A ratio for training.lr_scheduler_kwargs.num_decay_steps needs a step "
@@ -173,12 +186,20 @@ def _validate_wsd(config: PostTrainingConfig, kwargs: dict[str, Any]) -> None:
             )
         return
 
-    warmup_steps = _resolve_steps(t.warmup_steps, total)
-    decay_steps = _resolve_steps(decay, total)
-    if warmup_steps + decay_steps > total:
+    check_wsd_budget(_resolve_steps(t.warmup_steps, total), _resolve_steps(decay, total), total)
+
+
+def check_wsd_budget(warmup_steps: int, decay_steps: int, total_steps: int) -> None:
+    """Reject a WSD schedule whose warmup and decay do not fit in the training run.
+
+    ``transformers.get_wsd_schedule`` gives the stable phase a negative length in
+    this case, with no error: the run starts partway through the decay, below
+    ``learning_rate``.
+    """
+    if warmup_steps + decay_steps > total_steps:
         raise ValueError(
             f"warmup_stable_decay: warmup ({warmup_steps} steps) + decay ({decay_steps} "
-            f"steps) is longer than the training run ({total} steps)."
+            f"steps) is longer than the training run ({total_steps} steps)."
         )
 
 
