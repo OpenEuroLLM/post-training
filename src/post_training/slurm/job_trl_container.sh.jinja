@@ -144,7 +144,7 @@ srun --export=ALL --wait=60 --kill-on-bad-exit=1 \
 {% endif %}      --rdzv_backend {{ rdzv_backend }} \
       --max_restarts 0 \
       --role \$(hostname -s): \
-      scripts/train.py --config {{ config_path }}{% if tokenize_only %} --tokenize-only{% endif %}
+      scripts/train.py --config \"{{ config_path }}\"{% if tokenize_only %} --tokenize-only{% endif %}
   " &
 
 wait $!
