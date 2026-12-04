@@ -181,6 +181,42 @@ def check_fsdp_runtime(config: PostTrainingConfig) -> None:
         )
 
 
+_SELECTIVE_CHECKPOINTING_MIN_TRL = "1.15.0"
+
+
+def build_gradient_checkpointing_kwargs(config: PostTrainingConfig) -> dict[str, Any] | None:
+    """Return the ``gradient_checkpointing_kwargs`` for ``TrainingArguments``.
+
+    ``selective`` is a TRL key: ``SFTTrainer`` (TRL >= 1.15.0) reads it and removes
+    it. All other keys go to ``torch.utils.checkpoint.checkpoint``, which rejects a
+    key that it does not know. So ``selective`` is sent only when it is true, and
+    only after a check that the installed TRL knows it. The check runs here, in the
+    job phase, because the container's TRL can differ from the login node's.
+    """
+    gc_kwargs = config.training.gradient_checkpointing_kwargs
+    if gc_kwargs is None:
+        return None
+    kwargs = dataclasses.asdict(gc_kwargs)
+    # A key of this repo: `apply_selective_save_modules` reads it from the config.
+    kwargs.pop("selective_save_modules")
+    if not kwargs.pop("selective"):
+        return kwargs
+
+    from importlib.metadata import version
+
+    from packaging.version import Version
+
+    trl_version = version("trl")
+    if Version(trl_version) < Version(_SELECTIVE_CHECKPOINTING_MIN_TRL):
+        raise RuntimeError(
+            "training.gradient_checkpointing_kwargs.selective needs trl >= "
+            f"{_SELECTIVE_CHECKPOINTING_MIN_TRL}; found {trl_version}. Use a container with a "
+            "newer TRL or set selective: false."
+        )
+    logger.info("Selective activation checkpointing is on: the attention output is saved.")
+    return {**kwargs, "selective": True}
+
+
 def build_common_training_kwargs(
     config: PostTrainingConfig,
     run_dir: Path,
@@ -229,11 +265,7 @@ def build_common_training_kwargs(
         lr_scheduler_type=t.lr_scheduler_type,
         lr_scheduler_kwargs=resolve_lr_scheduler_kwargs(t, max_steps),
         gradient_checkpointing=t.gradient_checkpointing,
-        gradient_checkpointing_kwargs=(
-            None
-            if t.gradient_checkpointing_kwargs is None
-            else dataclasses.asdict(t.gradient_checkpointing_kwargs)
-        ),
+        gradient_checkpointing_kwargs=build_gradient_checkpointing_kwargs(config),
         use_liger_kernel=t.use_liger_kernel,
         liger_kernel_config=(
             None
@@ -304,6 +336,33 @@ def sanitize_generation_config(trainer: Any) -> None:
             "tripping transformers' strict validation."
         )
         gc.do_sample = True
+
+
+def apply_selective_save_modules(trainer: Any, config: PostTrainingConfig) -> None:
+    """Save the output of ``selective_save_modules`` in gradient checkpointing, if the config asks.
+
+    Replaces the selective activation checkpointing policy of TRL (attention output
+    only) with the policy of ``selective_checkpointing.py`` (attention output and the
+    named linear modules). ``Trainer`` turns gradient checkpointing on at the start
+    of ``train()``, or in its ``__init__`` for some versions; the call here covers
+    the two cases.
+    """
+    gc_kwargs = config.training.gradient_checkpointing_kwargs
+    if gc_kwargs is None or not gc_kwargs.selective or not gc_kwargs.selective_save_modules:
+        return
+
+    from post_training.methods.selective_checkpointing import enable_selective_checkpointing
+
+    module_names = list(gc_kwargs.selective_save_modules)
+    count = enable_selective_checkpointing(trainer.model, module_names)
+    trainer.model.gradient_checkpointing_enable(
+        gradient_checkpointing_kwargs=dict(trainer.args.gradient_checkpointing_kwargs or {})
+    )
+    logger.info(
+        "Selective activation checkpointing also saves the output of %s (%d modules).",
+        module_names,
+        count,
+    )
 
 
 def build_callbacks(config: PostTrainingConfig, run_dir: Path) -> list:
