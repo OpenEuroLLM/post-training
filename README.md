@@ -197,6 +197,44 @@ The cache is hit only when every input to the data pipeline is unchanged. Betwee
 
 To confirm the cache hit, open the training job's `<run_dir>/slurm/slurm-<id>.err`: the `Tokenizing train dataset` and `Packing train dataset` progress bars must not appear. If they do, an input in the table changed, or `datasets` warned in Step 1 that a function `couldn't be hashed properly`. Either way, the training job processes the data again from scratch.
 
+### Run in an allocation that an external orchestrator owns
+
+An external orchestrator (for example an [oellm-autoexp](https://github.com/OpenEuroLLM/oellm-autoexp) pool) can own the SLURM allocation and the restarts. In that case, do not submit `job.sh`. Its requeue and resubmission commands act on the allocation, which is not yours. Use the launch script instead:
+
+```bash
+# New run: the full submission phase (prefetch, run directory, frozen config and code), but no sbatch
+python scripts/submit.py --config configs/trl/prelude-sft.yaml --prepare-only
+
+# Run directory that already exists (for example to continue a run): only adds the launch files
+python scripts/render_launch_script.py --run-dir <run_dir>
+```
+
+Both commands write `<run_dir>/slurm/launch.sh` and a copy of `container.env_file` as `<run_dir>/slurm/launch.env`. The orchestrator runs the launch script in an srun step that has one task for each node:
+
+```bash
+srun --nodes=N --ntasks=N --ntasks-per-node=1 bash <run_dir>/slurm/launch.sh
+```
+
+- The launch script has no `#SBATCH` header, no requeue and no resubmission. It reads only the `SLURM_STEP_*` variables, so the step can be a part of a larger allocation.
+- It stops if the step does not have `slurm.num_nodes` nodes. The gradient accumulation and the checkpoints are valid for one world size only.
+- A new start of the same launch script resumes from the latest complete checkpoint in `<run_dir>/checkpoints/`.
+- The step can run as a different Unix user (the owner of the allocation). That user must be able to read the container, the model, the datasets and the cache, and to write to the run directory.
+
+An orchestrator that prepares the run directory itself calls one command for the two cases. It asks no questions, and it can be called again for the same run:
+
+```bash
+python scripts/prepare_run.py --config configs/trl/prelude-sft.yaml run_name=my-run \
+    --num-nodes 8 --gpus-per-node 4
+```
+
+- No `<run_dir>/config.yaml`: a new run, prepared as with `submit.py --prepare-only`. If the file exists: a continued run. The frozen config and code stay as they are, and only the launch files are written again.
+- `run_name` is mandatory, in the config file or as an override.
+- `--num-nodes` and `--gpus-per-node` are optional. With them, a different value in the config file is an error.
+- A config that is different from the frozen config of a continued run is an error.
+- `--check` does all checks and writes nothing.
+- The command sets `umask 002` for its own process, so the run directory is writable for the group. The job can run as a different Unix user.
+- The last line on stdout is the result: `PREPARE_RUN_RESULT {"run_dir": ..., "launch_script": ..., "new_run": ...}`. The exit code is 0 only on success.
+
 ## Run SFT on MareNostrum 5 (MN5)
 
 ### Local Setup
@@ -482,6 +520,35 @@ You must specify exactly one determining factor for training duration in the `tr
 - **Token-based**: `training.num_training_tokens` (steps based on total token count)
   - Only valid when `method: "sft"` and `sft.packing: true`
 
+#### Learning-rate schedule
+
+`training.lr_scheduler_type` selects a `transformers` scheduler. `training.lr_scheduler_kwargs` holds its arguments; only fields you set are forwarded. Config validation rejects a field that the selected scheduler does not accept, so a mismatch fails at submission instead of on the compute nodes. `training.warmup_steps` applies to every type except `constant`.
+
+| `lr_scheduler_type` | `lr_scheduler_kwargs` |
+|---|---|
+| `linear` (default), `constant_with_warmup`, `inverse_sqrt` | none |
+| `constant` | none; requires `warmup_steps: 0` |
+| `cosine` | `num_cycles` (default 0.5 = half cosine) |
+| `cosine_with_restarts` | `num_cycles` (integer, default 1) |
+| `polynomial` | `lr_end` (default 1e-7), `power` (default 1.0) |
+| `cosine_with_min_lr` | exactly one of `min_lr`, `min_lr_rate`; `num_cycles` |
+| `cosine_warmup_with_min_lr` | exactly one of `min_lr`, `min_lr_rate`; `warmup_lr_rate`, `num_cycles` |
+| `warmup_stable_decay` | `num_decay_steps` (required), `decay_type`, `warmup_type`, `min_lr_ratio`, `num_cycles` |
+
+**Warmup-stable-decay (WSD).** The LR warms up, stays at `learning_rate`, then decays to `min_lr_ratio * learning_rate` over the last `num_decay_steps` steps. Like `warmup_steps`, a value in (0, 1) is a ratio of the training steps and a value >= 1 is an absolute step count. A ratio needs a step budget that is known before training (`max_steps`, `num_training_samples`, or `num_training_tokens`); with `num_train_epochs`, give an absolute count. Warmup + decay must fit in the run: this is checked at submission, or at the start of training with `num_train_epochs`. `warmup_type` and `decay_type` are `linear`, `cosine` (default for decay), or `1-sqrt`. Note: with `min_lr_ratio > 0`, `transformers` starts the warmup at `min_lr_ratio * learning_rate`, not at 0.
+
+```yaml
+training:
+  max_steps: 1000
+  warmup_steps: 0.05
+  lr_scheduler_type: "warmup_stable_decay"
+  lr_scheduler_kwargs:
+    num_decay_steps: 0.2        # decay over the last 200 steps
+    decay_type: "1-sqrt"
+```
+
+`reduce_lr_on_plateau` and `greedy` are not supported: they step on evaluation metrics, and this framework runs no evaluation loop.
+
 ### 4. Infrastructure & Compute
 
 - **DeepSpeed**: configured inline under the top-level `deepspeed:` key (see the reference config below); set `deepspeed: null` to disable DeepSpeed entirely.
@@ -498,7 +565,7 @@ You must specify exactly one determining factor for training duration in the `tr
 
 - **What**: full training state (optimizer + model)
 - **Location**: `checkpoints/checkpoint-*`
-- **Logic**: training automatically resumes from the latest checkpoint found here
+- **Logic**: training automatically resumes from the latest complete checkpoint found here. A checkpoint that a stopped job did not finish (no `trainer_state.json`, or a truncated file) is ignored
 
 #### Inference checkpoints (lightweight)
 
@@ -640,9 +707,17 @@ training:
   effective_batch_size: 32                   # per_device * grad_accum * world_size
   per_device_train_batch_size: 8
   warmup_steps: 0.03
+  # linear | cosine | cosine_with_restarts | polynomial | constant | constant_with_warmup |
+  # inverse_sqrt | cosine_with_min_lr | cosine_warmup_with_min_lr | warmup_stable_decay
   lr_scheduler_type: "cosine_with_min_lr"
-  lr_scheduler_kwargs:                         # set to null for schedulers with no kwargs
+  lr_scheduler_kwargs:                         # only set fields are forwarded; null = no kwargs
     min_lr_rate: 0.1
+  # Warmup-stable-decay (WSD) example: constant LR after warmup, decay over the last 20%.
+  # lr_scheduler_type: "warmup_stable_decay"
+  # lr_scheduler_kwargs:
+  #   num_decay_steps: 0.2                     # (0, 1) = ratio of training steps; >= 1 = steps
+  #   decay_type: "1-sqrt"                     # linear | cosine | 1-sqrt
+  #   min_lr_ratio: 0.0
   gradient_checkpointing: true
   gradient_checkpointing_kwargs: null          # null = use TRL/Transformers defaults
   bf16: true
