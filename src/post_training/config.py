@@ -340,7 +340,12 @@ class PathsConfig:
 
 @dataclass
 class ThinkingConditioningConfig:
-    """Optional Qwen3 SFT instructions, with omission applied to reasoning rows."""
+    """Optional Qwen3 thinking instructions for SFT and DPO.
+
+    Rows without reasoning get ``/no_think``. Rows with reasoning get ``/think``,
+    or no instruction with ``default_mode_omission_probability``. DPO classifies
+    a pair by its chosen answer.
+    """
 
     enable: bool = False
     default_mode_omission_probability: float = 0.5

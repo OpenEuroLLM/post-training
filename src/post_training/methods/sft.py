@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 from collections import Counter
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pyarrow as pa
 from accelerate import PartialState
 from datasets import Dataset, Features, List, Value
 from transformers import PreTrainedTokenizerBase
@@ -18,6 +16,7 @@ from trl import SFTConfig, SFTTrainer
 
 from post_training.chat_templates.registry import has_generation_markers
 from post_training.data.loader import load_and_mix_datasets
+from post_training.data.thinking import with_thinking_instructions
 from post_training.methods.common import (
     align_generation_eos,
     apply_selective_save_modules,
@@ -46,58 +45,6 @@ _BEYOND_CAP = 3  # dropped: assistant tokens exist, all of them past max_length
 
 #: valid values for SFTMethodConfig.truncated_span_action
 _TRUNCATED_SPAN_ACTIONS = ("warn", "drop")
-
-
-def _has_supervised_reasoning(messages: list[dict]) -> bool:
-    for message in reversed(messages):
-        content = message.get("content")
-        if (
-            message["role"] == "user"
-            and isinstance(content, str)
-            and not (content.startswith("<tool_response>") and content.endswith("</tool_response>"))
-        ):
-            break
-        if message["role"] != "assistant":
-            continue
-        reasoning = message.get("reasoning_content")
-        if not isinstance(reasoning, str):
-            reasoning = ""
-            if isinstance(content, str) and "</think>" in content:
-                reasoning = content.split("</think>", 1)[0].rsplit("<think>", 1)[-1]
-        if reasoning.strip():
-            return True
-    return False
-
-
-def _with_thinking_instructions(
-    ds: Dataset, omission_probability: float, seed: int, num_proc: int
-) -> Dataset:
-    reasoning = ds.map(
-        lambda row: {"has_reasoning": _has_supervised_reasoning(row["messages"])},
-        remove_columns=ds.column_names,
-        num_proc=num_proc,
-        desc="Classifying supervised assistant reasoning",
-    )["has_reasoning"]
-    indices = [i for i, value in enumerate(reasoning) if value]
-    explicit_count = round(len(indices) * (1 - omission_probability))
-    selected = set(random.Random(seed).sample(indices, explicit_count))
-    logger.info(
-        "Thinking instructions: %d explicit, %d omitted, %d no_think before filtering.",
-        len(selected),
-        len(indices) - len(selected),
-        len(ds) - len(indices),
-    )
-    instructions = pa.array(
-        (
-            "think" if i in selected else None if value else "no_think"
-            for i, value in enumerate(reasoning)
-        ),
-        type=pa.string(),
-    )
-    return ds.add_column(
-        "chat_template_kwargs",
-        pa.StructArray.from_arrays([instructions], names=["thinking_instruction"]),
-    )
 
 
 def _classify_row(
@@ -258,7 +205,7 @@ def _filter_sft_rows(
         )
 
     if thinking_omission_probability is not None:
-        ds = _with_thinking_instructions(ds, thinking_omission_probability, seed, num_proc)
+        ds = with_thinking_instructions(ds, thinking_omission_probability, seed, num_proc)
 
     # remove_columns keeps the map cache tiny: it holds the verdict alone, not a copy of the data.
     verdicts = ds.map(

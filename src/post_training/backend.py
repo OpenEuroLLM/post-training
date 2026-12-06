@@ -179,8 +179,6 @@ class TRLBackend(Backend):
                 "thinking_conditioning.default_mode_omission_probability must be between 0 and 1."
             )
         if conditioning.enable:
-            if config.method != "sft":
-                raise ValueError("thinking_conditioning requires method=sft.")
             if config.data.chat_template != "qwen3":
                 raise ValueError("thinking_conditioning requires data.chat_template=qwen3.")
 

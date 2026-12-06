@@ -8,7 +8,9 @@ worth pinning down.
 
 `_filter_dpo_rows` drops preference pairs missing a `chosen` or a `rejected`
 side.  It reads those two columns; a DPO dataset has no `messages` column at
-all, so a filter that reaches for one raises `KeyError` on every run.
+all, so a filter that reaches for one raises `KeyError` on every run.  With
+thinking conditioning, it also gives each pair the thinking instruction of its
+`chosen` answer.
 
 Which rows an all-zero mask catches depends on the template, so these tests
 use two marker-bearing templates deliberately:
@@ -647,3 +649,109 @@ def test_qwen3_conditioning_is_forwarded_and_counts_reasoning_tool_turns(tokeniz
             f"<|im_start|>system\n/{instruction}<|im_end|>" if instruction else "<|im_start|>user"
         )
         assert rendered.startswith(prefix)
+
+
+# ── DPO: thinking conditioning ─────────────────────────────────────────
+
+
+def _pair(chosen_reasons: bool, rejected_reasons: bool, index: int = 0) -> tuple[list, list]:
+    """A pair in the implicit-prompt format: both sides hold the full conversation."""
+
+    def answer(reasons: bool, label: str) -> dict:
+        thought = f"<think>reason-{label}-{index}</think>" if reasons else ""
+        return {"role": "assistant", "content": f"{thought}answer-{label}-{index}"}
+
+    question = {"role": "user", "content": f"question-{index}"}
+    return [question, answer(chosen_reasons, "c")], [question, answer(rejected_reasons, "r")]
+
+
+def _instructions(ds: Dataset) -> list[str | None]:
+    return [row["thinking_instruction"] for row in ds["chat_template_kwargs"]]
+
+
+def test_dpo_without_conditioning_adds_no_instructions() -> None:
+    ds = _dpo_dataset([_pair(True, True)])
+
+    assert "chat_template_kwargs" not in _filter_dpo_rows(ds, num_proc=1).column_names
+
+
+@pytest.mark.parametrize(
+    ("omission_probability", "reasoning_instruction"), [(0.0, "think"), (1.0, None)]
+)
+def test_dpo_thinking_instruction_follows_the_chosen_answer(
+    omission_probability: float, reasoning_instruction: str | None
+) -> None:
+    """The chosen answer alone decides the instruction, so a mixed pair always
+    prefers the answer that obeys it."""
+    ds = _dpo_dataset(
+        [
+            _pair(True, True, 0),  # both reason
+            _pair(True, False, 1),  # only the chosen answer reasons
+            _pair(False, True, 2),  # only the rejected answer reasons
+            _pair(False, False, 3),  # neither reasons
+        ]
+    )
+
+    kept = _filter_dpo_rows(ds, num_proc=1, thinking_omission_probability=omission_probability)
+
+    assert _instructions(kept) == [
+        reasoning_instruction,
+        reasoning_instruction,
+        "no_think",
+        "no_think",
+    ]
+
+
+def test_dpo_omission_is_seeded_and_applies_only_to_reasoning_pairs() -> None:
+    ds = _dpo_dataset([_pair(True, False, i) for i in range(10)] + [_pair(False, True, 10)])
+
+    first = _filter_dpo_rows(ds, num_proc=1, seed=7, thinking_omission_probability=0.5)
+    second = _filter_dpo_rows(ds, num_proc=1, seed=7, thinking_omission_probability=0.5)
+
+    instructions = _instructions(first)
+    assert instructions == _instructions(second)
+    assert instructions[:10].count("think") == 5
+    assert instructions[:10].count(None) == 5
+    assert instructions[10] == "no_think"
+
+
+def test_dpo_conditioning_runs_after_dropping_empty_pairs() -> None:
+    ds = _dpo_dataset([_pair(False, False, 0), (_exchange(1), [])])
+
+    kept = _filter_dpo_rows(ds, num_proc=1, thinking_omission_probability=0.5)
+
+    assert _instructions(kept) == ["no_think"]
+
+
+def test_dpo_explicit_prompt_pair_renders_the_instruction_in_prompt_and_answers() -> None:
+    """In the explicit-prompt format the chosen side holds only the answer.  TRL
+    renders the prompt (with a generation prompt) and prompt + answer with the
+    same kwargs, so the instruction must keep the prompt a prefix of both."""
+    utils = pytest.importorskip("transformers.utils.chat_template_utils")
+    template = utils._compile_jinja_template(get_chat_template(MARKED_TEMPLATE))
+    prompt = [{"role": "user", "content": "question"}]
+    chosen = [{"role": "assistant", "content": "<think>reason</think>answer"}]
+    rejected = [{"role": "assistant", "content": "answer"}]
+    ds = Dataset.from_dict({"prompt": [prompt], "chosen": [chosen], "rejected": [rejected]})
+
+    kept = _filter_dpo_rows(ds, num_proc=1, thinking_omission_probability=0.0)
+    kwargs = kept["chat_template_kwargs"][0]
+
+    def render(messages: list[dict], add_generation_prompt: bool) -> str:
+        rendered, _ = utils._render_with_assistant_indices(
+            template, messages, None, None, add_generation_prompt, **kwargs
+        )
+        return rendered
+
+    rendered_prompt = render(prompt, True)
+    assert kwargs == {"thinking_instruction": "think"}
+    assert rendered_prompt.startswith("<|im_start|>system\n/think<|im_end|>")
+    assert render(prompt + chosen, False).startswith(rendered_prompt)
+    assert render(prompt + rejected, False).startswith(rendered_prompt)
+
+
+def test_dpo_conditioning_rejects_non_conversational_pairs() -> None:
+    ds = Dataset.from_dict({"chosen": ["good"], "rejected": ["bad"]})
+
+    with pytest.raises(ValueError, match="conversational"):
+        _filter_dpo_rows(ds, num_proc=1, thinking_omission_probability=0.5)
