@@ -22,14 +22,31 @@ from transformers import TrainerCallback, TrainerControl, TrainerState, Training
 logger = logging.getLogger(__name__)
 
 
+def _read_umask() -> int:
+    """Return the umask of the process.
+
+    ``os.umask`` can only read the mask by setting a new one, for the whole
+    process. The new mask is the most private one, so a file that a different
+    thread makes between the two calls is more private, not more open.
+    """
+    umask = os.umask(0o077)
+    os.umask(umask)
+    return umask
+
+
+# Read once, at import: scripts/train.py imports this module before the trainer
+# exists, so no thread of this process writes files yet. apply_umask must not
+# change the umask in training, when background threads can make files.
+_UMASK = _read_umask()
+
+
 def apply_umask(directory: str | Path) -> None:
     """Add to each file below *directory* the read bits that the umask permits.
 
-    Bits are only added. With a private umask (``077``) nothing changes.
+    The umask is the one of the process at import. Bits are only added. With a
+    private umask (``077``) nothing changes.
     """
-    umask = os.umask(0)
-    os.umask(umask)
-    permitted = 0o444 & ~umask
+    permitted = 0o444 & ~_UMASK
 
     for path in Path(directory).rglob("*"):
         try:
