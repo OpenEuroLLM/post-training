@@ -1,0 +1,137 @@
+# SFT hyperparameter sweep on the r03 mix, HP2: LR 2e-5, linear decay to 2e-6 (polynomial, power 1).
+# Training hyperparameters from abhash-er/post-training@124f5e3 configs/trl/prelude-ratio-study/r03.yaml
+# (LR changed to 2e-5); everything else from configs/trl/sft-ablation-run1-baseline.yaml
+# (branch exps/sft-ablation-configs-main), except the engine and checkpointing:
+# FSDP2 with selective checkpointing that saves the down_proj output, as throughput test F9
+# (configs/trl/throughput/f9-fsdp2-trl1171-selective-down-proj.yaml, branch exp/fsdp-throughput-tests).
+method: sft
+backend: trl
+llamafactory: null
+run_name: sft-r03-hp2-linear-to-2e-6
+offline: true
+
+container:
+  image: /gpfs/scratch/ehpc533/users/frei322049/containers/post-training-trlv1.17.1.sif
+  bind_mounts:
+    - /gpfs/scratch/ehpc533/users/frei322049
+  env_file: env/mn5.env
+  path: /usr/local/bin:/usr/bin:/bin:/opt/venv/bin
+
+model:
+  name_or_path: "/gpfs/scratch/ehpc533/users/frei322049/models/prelude-long"
+  tokenizer_name_or_path: "/gpfs/scratch/ehpc533/users/frei322049/models/openeurollm-tokenizer-256k"
+  tokenizer_revision: "qwen3-tokens"
+  attn_implementation: "flash_attention_3"
+  dtype: "bfloat16"
+
+training:
+  max_steps: null
+  num_train_epochs: 2
+  num_training_samples: null
+  num_training_tokens: null
+  learning_rate: 2.0e-5
+  lr_scheduler_type: "polynomial"
+  lr_scheduler_kwargs:
+    lr_end: 2.0e-6
+    power: 1.0
+  warmup_steps: 0.03
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_epsilon: 1e-8
+  effective_batch_size: 32
+  per_device_train_batch_size: 1
+  gradient_checkpointing: true
+  gradient_checkpointing_kwargs:
+    use_reentrant: false
+    determinism_check: "default"
+    debug: false
+    early_stop: false                       # FSDP needs this
+    selective: true
+    selective_save_modules: [down_proj]
+  use_liger_kernel: true
+  bf16: true
+  seed: 42
+
+sft:
+  max_seq_length: 32768
+  packing: true
+  dataset_num_proc: 32
+  truncated_span_action: "drop"
+
+thinking_conditioning:
+  enable: true
+  default_mode_omission_probability: 0.5
+
+data:
+  chat_template: "qwen3"
+  num_proc: 32
+  seed: 42
+  datasets:
+    - name: "r03"
+      path: "/gpfs/scratch/ehpc533/users/frei322049/datasets/Prelude-SFT-ratio-study-mixes/r03_prelude20m-sft_en-dolci-75pct_eu-synthetic-35lang.parquet"
+      split: "train"
+      weight: 1.0
+      transform: null
+
+deepspeed: null
+
+fsdp:
+  version: 2
+  # FULL_SHARD: a layer's weights are gathered for its forward and backward pass, then released.
+  sharding_strategy: FULL_SHARD
+  auto_wrap_policy: TRANSFORMER_BASED_WRAP
+  transformer_layer_cls_to_wrap: null
+  # Resumable checkpoints/ saves; needs accelerate >= 1.13.0 in the job. Inference checkpoints are full.
+  state_dict_type: SHARDED_STATE_DICT
+  # false: each rank loads the weights itself, as in F9 and the DPO runs on this cluster.
+  cpu_ram_efficient_loading: false
+  sync_module_states: true
+
+accelerate:
+  mixed_precision: "bf16"
+  use_deepspeed: false
+  deepspeed_multinode_launcher: "standard"
+  same_network: true
+  rdzv_backend: "static"
+  dynamo_backend: "no"
+
+checkpointing:
+  save_strategy: "steps"
+  save_steps: 250
+  save_total_limit: 2
+  inference_checkpoint_steps: 1000
+  inference_checkpoint_path: "inference_checkpoints"
+
+logging:
+  report_to:
+    - "wandb"
+    - "tensorboard"
+  wandb_project: "instruction-selection"
+  logging_steps: 10
+  include_num_input_tokens_seen: "non_padding"
+
+slurm:
+  account: "ehpc533"
+  partition: "acc_ehpc"
+  qos: "acc_ehpc"
+  num_nodes: 8
+  gpus_per_node: 4
+  cpus_per_task: 76
+  wall_time: "3-00:00:00"
+  job_name: "sft-r03-hp2-linear-to-2e-6"
+  signal_time_seconds: 300
+  max_failures: 3
+  modules:
+    - "cuda/12.6"
+    - "gcc/11.4.0"
+    - "singularity"
+  module_purge: false
+
+debug:
+  enabled: false
+  override_existing: false
+
+paths:
+  output_base: "outputs_sft"
+  debug_base: "outputs_sft/debug"
