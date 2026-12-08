@@ -20,8 +20,9 @@ class GpuMemoryCallback(TrainerCallback):
     process only (rank 0): the other ranks log nothing. A rank with a longer batch
     can have a higher peak, so the value is a sample, not the maximum of the job.
 
-    ``allocated`` is what tensors use. ``reserved`` is what the PyTorch allocator
-    holds, and is the number that an out-of-memory error is about.
+    ``allocated`` is memory occupied by tensors. ``reserved`` is memory held by
+    the PyTorch caching allocator, including unused cached blocks; it excludes
+    allocations outside that allocator and is not a complete OOM indicator.
     """
 
     def on_log(
