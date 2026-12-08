@@ -16,7 +16,8 @@ _GIB = 1024**3
 class GpuMemoryCallback(TrainerCallback):
     """Logs ``memory/gpu_peak_allocated_gib`` and ``memory/gpu_peak_reserved_gib``.
 
-    The values are the peaks since the last logging step, for the GPU of the main
+    The values are the peaks since the last logging step (since the start of
+    training for the first one), for the GPU of the main
     process only (rank 0): the other ranks log nothing. A rank with a longer batch
     can have a higher peak, so the value is a sample, not the maximum of the job.
 
@@ -24,6 +25,17 @@ class GpuMemoryCallback(TrainerCallback):
     the PyTorch caching allocator, including unused cached blocks; it excludes
     allocations outside that allocator and is not a complete OOM indicator.
     """
+
+    def on_train_begin(
+        self,
+        args: TrainingArguments,
+        state: TrainerState,
+        control: TrainerControl,
+        **kwargs,
+    ) -> None:
+        # Without this, the first value includes the peak of the model load.
+        if state.is_world_process_zero and torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
 
     def on_log(
         self,
