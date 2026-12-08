@@ -16,6 +16,7 @@ import torch
 from transformers import AutoTokenizer
 from transformers.integrations import WandbCallback
 
+from post_training.callbacks.checkpoint_permissions import CheckpointPermissionsCallback
 from post_training.callbacks.gpu_memory import GpuMemoryCallback
 from post_training.callbacks.inference_checkpoint import InferenceCheckpointCallback
 from post_training.callbacks.lr_schedule_check import WSDBudgetCheckCallback
@@ -373,6 +374,7 @@ def build_callbacks(config: PostTrainingConfig, run_dir: Path) -> list:
     callbacks.append(ThroughputCallback())
     callbacks.append(MFUCallback())
     callbacks.append(GpuMemoryCallback())
+    callbacks.append(CheckpointPermissionsCallback())
 
     steps = config.checkpointing.inference_checkpoint_steps
     # Treat ``None`` or non-positive values as \"disabled\" for inference checkpoints.
