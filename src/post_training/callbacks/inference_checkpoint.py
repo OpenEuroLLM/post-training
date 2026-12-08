@@ -19,6 +19,8 @@ from transformers import (
     TrainingArguments,
 )
 
+from post_training.callbacks.checkpoint_permissions import apply_umask
+
 logger = logging.getLogger(__name__)
 
 
@@ -102,3 +104,6 @@ class InferenceCheckpointCallback(TrainerCallback):
             model.save_pretrained(save_path)
         if processing_class is not None:
             processing_class.save_pretrained(save_path)
+
+        # safetensors writes the weights with mode 600, whatever the umask is.
+        apply_umask(save_path)
