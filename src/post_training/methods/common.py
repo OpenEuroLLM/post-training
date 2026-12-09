@@ -17,6 +17,7 @@ from transformers import AutoTokenizer
 from transformers.integrations import WandbCallback
 
 from post_training.callbacks.checkpoint_permissions import CheckpointPermissionsCallback
+from post_training.callbacks.gpu_memory import GpuMemoryCallback
 from post_training.callbacks.inference_checkpoint import InferenceCheckpointCallback
 from post_training.callbacks.lr_schedule_check import WSDBudgetCheckCallback
 from post_training.callbacks.mfu import MFUCallback
@@ -372,6 +373,7 @@ def build_callbacks(config: PostTrainingConfig, run_dir: Path) -> list:
 
     callbacks.append(ThroughputCallback())
     callbacks.append(MFUCallback())
+    callbacks.append(GpuMemoryCallback())
     callbacks.append(CheckpointPermissionsCallback())
 
     steps = config.checkpointing.inference_checkpoint_steps
@@ -410,7 +412,7 @@ def bind_inference_checkpoint_callback(trainer: Any) -> None:
 
 
 def prioritize_metric_callbacks(trainer: Any) -> None:
-    """Move ``ThroughputCallback``/``MFUCallback`` to run just before ``WandbCallback``.
+    """Move the metric callbacks (throughput, MFU, GPU memory) to run just before ``WandbCallback``.
 
     ``Trainer.__init__`` always places reporting-integration callbacks
     (``WandbCallback``, ``TensorBoardCallback``, ...) ahead of user-supplied
@@ -421,7 +423,7 @@ def prioritize_metric_callbacks(trainer: Any) -> None:
     before it lets their ``logs[...] = ...`` mutations land in time, in the
     same on_log call.
     """
-    metric_callback_types = (ThroughputCallback, MFUCallback)
+    metric_callback_types = (ThroughputCallback, MFUCallback, GpuMemoryCallback)
     callbacks = trainer.callback_handler.callbacks
     metric_callbacks = [cb for cb in callbacks if isinstance(cb, metric_callback_types)]
     if not metric_callbacks:
