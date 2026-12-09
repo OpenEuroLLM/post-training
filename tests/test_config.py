@@ -209,7 +209,10 @@ def test_resolve_tokenizer_without_any_revision():
     ("overrides", "error"),
     [
         (["thinking_conditioning.default_mode_omission_probability=1.5"], "between 0 and 1"),
-        (["thinking_conditioning.enable=true", "method=dpo"], "requires method=sft"),
+        (
+            ["thinking_conditioning.enable=true", "method=dpo"],
+            "requires data.chat_template=qwen3",
+        ),
         (
             ["thinking_conditioning.enable=true", "backend=llamafactory"],
             "only supported with backend='trl'",
@@ -225,3 +228,20 @@ def test_invalid_thinking_conditioning_is_rejected_on_config_load(tmp_path, over
     config_path.write_text("{}")
     with pytest.raises(ValueError, match=error):
         PostTrainingConfig.load(config_path, overrides)
+
+
+@pytest.mark.parametrize("method", ["sft", "dpo"])
+def test_thinking_conditioning_is_accepted_for_sft_and_dpo(tmp_path, method):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("{}")
+    overrides = [
+        "thinking_conditioning.enable=true",
+        f"method={method}",
+        "data.chat_template=qwen3",
+        "training.max_steps=10",
+    ]
+
+    config = PostTrainingConfig.load(config_path, overrides)
+
+    assert config.method == method
+    assert config.thinking_conditioning.enable

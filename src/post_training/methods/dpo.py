@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,7 @@ from datasets import Dataset
 from trl import DPOConfig, DPOTrainer
 
 from post_training.data.loader import load_and_mix_datasets
+from post_training.data.thinking import with_thinking_instructions
 from post_training.methods.common import (
     align_generation_eos,
     bind_inference_checkpoint_callback,
@@ -28,13 +30,29 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _filter_dpo_rows(ds: Dataset, num_proc: int, seed: int = 42) -> Dataset:
-    """Drop rows with an empty ``chosen`` or ``rejected`` field."""
-    return ds.filter(
+def _filter_dpo_rows(
+    ds: Dataset,
+    num_proc: int,
+    seed: int = 42,
+    *,
+    thinking_omission_probability: float | None = None,
+) -> Dataset:
+    """Drop rows with an empty ``chosen`` or ``rejected`` field.
+
+    With *thinking_omission_probability*, also add each pair's thinking
+    instruction, classified by its ``chosen`` answer (see
+    :mod:`post_training.data.thinking`).
+    """
+    ds = ds.filter(
         lambda row: len(row["chosen"]) > 0 and len(row["rejected"]) > 0,
         num_proc=num_proc,
         desc="filtering empty preference pairs",
     )
+    if thinking_omission_probability is not None:
+        ds = with_thinking_instructions(
+            ds, thinking_omission_probability, seed, num_proc, column="chosen"
+        )
+    return ds
 
 
 def build_dpo_trainer(config: PostTrainingConfig, run_dir: Path) -> DPOTrainer:
@@ -54,9 +72,19 @@ def build_dpo_trainer(config: PostTrainingConfig, run_dir: Path) -> DPOTrainer:
     """
     mc = config.dpo  # method-specific config
 
+    conditioning = config.thinking_conditioning
+    omission_probability = (
+        conditioning.default_mode_omission_probability if conditioning.enable else None
+    )
+
     tokenizer = build_tokenizer(config)
     with PartialState().main_process_first():
-        dataset = load_and_mix_datasets(config.data, dataset_filter_fn=_filter_dpo_rows)
+        dataset = load_and_mix_datasets(
+            config.data,
+            dataset_filter_fn=partial(
+                _filter_dpo_rows, thinking_omission_probability=omission_probability
+            ),
+        )
 
     dpo_config = DPOConfig(
         **build_common_training_kwargs(config, run_dir),
