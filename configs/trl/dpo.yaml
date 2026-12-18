@@ -39,9 +39,17 @@ training:
   effective_batch_size: 4
   per_device_train_batch_size: 1
   warmup_steps: 0.1
+  # linear | cosine | cosine_with_restarts | polynomial | constant | constant_with_warmup |
+  # inverse_sqrt | cosine_with_min_lr | cosine_warmup_with_min_lr | warmup_stable_decay
   lr_scheduler_type: "cosine_with_min_lr"
-  lr_scheduler_kwargs:                         # set to null for schedulers with no kwargs
+  lr_scheduler_kwargs:                         # only set fields are forwarded; null = no kwargs
     min_lr_rate: 0.1
+  # Warmup-stable-decay (WSD) example: constant LR after warmup, decay over the last 20%.
+  # lr_scheduler_type: "warmup_stable_decay"
+  # lr_scheduler_kwargs:
+  #   num_decay_steps: 0.2                     # (0, 1) = ratio of training steps; >= 1 = steps
+  #   decay_type: "1-sqrt"                     # linear | cosine | 1-sqrt
+  #   min_lr_ratio: 0.0
   gradient_checkpointing: true
   gradient_checkpointing_kwargs: null          # null = use TRL/Transformers defaults
   bf16: true
@@ -60,6 +68,8 @@ dpo:
   loss_type: "sigmoid"                       # "sigmoid" | "hinge" | "ipo" | etc.
   ref_model_name_or_path: null               # null → TRL creates an implicit copy
   max_seq_length: 2048
+  precompute_ref_log_probs: false            # true → score once before training, then free the reference model
+  precompute_ref_batch_size: null            # null = per_device_train_batch_size
 
 # -- Checkpointing -----------------------------------------------------------
 checkpointing:
@@ -104,6 +114,22 @@ deepspeed:
       betas: "auto"
       eps: "auto"
       weight_decay: "auto"
+
+# -- FSDP (alternative to DeepSpeed) ----------------------------------------
+# FSDP2 by default, launched through accelerate. Requires container.image and
+# `deepspeed: null`. With gradient_checkpointing on, also set
+# training.gradient_checkpointing_kwargs.early_stop: false (early stopping makes
+# FSDP collectives rank-dependent when sequence lengths differ).
+# fsdp:
+#   version: 2                                 # 1 = FullyShardedDataParallel (needs FULL_STATE_DICT)
+#   sharding_strategy: FULL_SHARD
+#   auto_wrap_policy: TRANSFORMER_BASED_WRAP
+#   transformer_layer_cls_to_wrap: null       # null = the model's _no_split_modules
+#   backward_prefetch: BACKWARD_PRE            # FSDP1 only
+#   state_dict_type: SHARDED_STATE_DICT        # resumable checkpoints/; needs accelerate >= 1.13.0
+#   use_orig_params: true                      # FSDP1 only
+#   cpu_ram_efficient_loading: false           # must be false for DPO + version 2 (reference model)
+#   sync_module_states: true
 
 # -- Accelerate launch flags -------------------------------------------------
 accelerate:

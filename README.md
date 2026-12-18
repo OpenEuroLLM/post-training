@@ -9,6 +9,8 @@ This repo supports two training backends:
 ## Table of Contents
 
 - [Quick Start](#quick-start)
+- [Run SFT using a pre-built container](#-run-sft-using-a-pre-built-container)
+- [Run SFT on MareNostrum 5 (MN5)](#run-sft-on-marenostrum-5-mn5)
 - [Project Structure](#-project-structure)
 - [Design Philosophy](#-design-philosophy)
 - [Feature Guide](#-feature-guide)
@@ -101,6 +103,222 @@ For cluster environments, use the submission script. It auto-generates a SLURM b
 ```bash
 python scripts/submit.py --config configs/trl/sft.yaml
 ```
+
+For the full tokenize-then-train workflow in a container, see [Run SFT using a pre-built container](#-run-sft-using-a-pre-built-container).
+
+## 🚀 Run SFT using a pre-built container
+
+This guide fine-tunes a given checkpoint with SFT on a SLURM cluster, with training inside a Singularity (or Apptainer) container. It takes two jobs, both submitted from the login node with the same config:
+
+1. **[Tokenize the datasets](#step-1-tokenize-the-datasets)**: a `--tokenize-only` job on 1 GPU. It loads, filters, tokenizes, and packs the data, writes the result to the Hugging Face datasets cache, and exits.
+2. **[Train](#step-2-train)**: the full job. It finds the processed data in the cache, skips preprocessing, and trains.
+
+Tokenizing first keeps the multi-node allocation from sitting idle during CPU-bound preprocessing, and it surfaces data and chat-template problems in a small job.
+
+The example config is [`configs/trl/prelude-sft.yaml`](configs/trl/prelude-sft.yaml). It fine-tunes a 9B checkpoint on LUMI, with the tokenizer from a separate repo. For your own run, copy it and replace the checkpoint, data, container paths, and SLURM account.
+
+### Before you start
+
+The login node needs only the base dependencies from [Installation](#installation), because the training stack lives in the container. Run every `submit.py` command from the repository root, inside that environment. Relative paths in the config (`container.env_file`, `paths.output_base`) resolve against the root, and `submit.py` copies the code from it.
+
+#### Configure the container
+
+Set these fields in your copy of `prelude-sft.yaml`:
+
+- **`container.image`**: the Singularity image. It must contain the training stack.
+- **`container.path`**: `PATH` inside the container. It must include the directory with `python` and `accelerate`.
+- **`container.bind_mounts`**: the host paths the job uses: the output directory, the Hugging Face cache, and any local checkpoint or dataset. Bind each one at the same path, and use real paths, not symlinks.
+- **`container.env_file`**: sets the Hugging Face cache; see [Write the env file](#write-the-env-file).
+- **`run_name`**: a fixed name, so both steps share one run directory and the same frozen code.
+
+#### Write the env file
+
+The job sources `container.env_file` on the host before it starts the container, then passes the Hugging Face cache variables into the container. The repository ships `env/jupiter.env` as an example. Create one for your cluster, such as `env/lumi.env`:
+
+```bash
+export HF_HOME=/scratch/<project>/<user>/hf_cache
+export HF_HUB_CACHE=$HF_HOME/hub
+export HUGGINGFACE_HUB_CACHE=$HF_HOME/hub
+export HF_DATASETS_CACHE=$HF_HOME/datasets
+```
+
+- Export `HF_HOME`, `HF_HUB_CACHE`, and `HUGGINGFACE_HUB_CACHE`. The job script runs with `set -u`, so a missing one stops it with `unbound variable`. `HF_DATASETS_CACHE` defaults to `$HF_HOME/datasets`.
+- Use `export NAME=value` lines. `submit.py` reads these lines before it prefetches, so the login node downloads into the cache that the job reads.
+- Keep `HF_HOME` inside a bind mount.
+
+### Step 1: Tokenize the datasets
+
+```bash
+python scripts/submit.py --config configs/trl/prelude-sft.yaml --tokenize-only
+```
+
+On the login node, `submit.py`:
+
+1. reads the Hugging Face cache variables from the env file,
+2. downloads the checkpoint, tokenizer, and datasets into that cache (`prefetch_assets: true`, the default),
+3. prints a submission review and asks for confirmation (`--confirm` skips it),
+4. freezes the config and code into the run directory, and submits the job on 1 node with 1 GPU. The other `slurm` values (account, partition, CPUs, memory, wall time) stay as configured.
+
+In the container, the job loads the tokenizer and chat template, then loads and filters the datasets. It builds the trainer, which loads the checkpoint, then tokenizes and packs the data. It prints one decoded sample and exits.
+
+Preprocessing is CPU-bound. Keep `data.num_proc` and `sft.dataset_num_proc` at or below `slurm.cpus_per_task`, and give the job enough wall time. `slurm.*` overrides do not change the processed data, so Step 1 can use its own:
+
+```bash
+python scripts/submit.py --config configs/trl/prelude-sft.yaml --tokenize-only 'slurm.wall_time="08:00:00"'
+```
+
+> [!NOTE]
+> Quote `slurm.wall_time` on the command line as shown. Unquoted, `24:00:00` parses as the integer `86400`, which SLURM reads as minutes.
+
+Before Step 2, read `<run_dir>/slurm/slurm-<id>.out`:
+
+- It shows the `Tokenized dataset preview` block and `--tokenize-only set — exiting after trainer initialization.` Check that the preview follows the chat template's format.
+- A warning `... rows, ... with an all-zero assistant mask` means more than 1% of the rows were dropped. A warning that rows are cut `PART-WAY THROUGH their supervised span` means those rows train on truncated answers. Raise `sft.max_seq_length`, or set `sft.truncated_span_action: drop`, then run Step 1 again.
+- A `ValueError` stops the job if the chat template lacks `{% generation %}` markers or if no row survives the filter.
+
+### Step 2: Train
+
+```bash
+python scripts/submit.py --config configs/trl/prelude-sft.yaml
+```
+
+Use the same config and the same overrides as Step 1, except for `slurm.*`. `submit.py` renders `<run_dir>/slurm/job.sh` again without `--tokenize-only` and submits it on all nodes. In the container, each preprocessing stage finds its output in the datasets cache and loads it, and training starts. Before the wall time runs out, the job requeues itself and resumes from the latest checkpoint in `<run_dir>/checkpoints/`.
+
+The cache is hit only when every input to the data pipeline is unchanged. Between the two steps, keep these identical:
+
+| Keep identical | Why |
+|---|---|
+| `data.*` | datasets, weights, transforms, seed, and chat template |
+| `sft.max_seq_length`, `sft.packing`, `sft.truncated_span_action` | row filtering, truncation, and packing |
+| `model.name_or_path`, `model.revision`, `model.tokenizer_name_or_path`, `model.tokenizer_revision` | the tokenizer |
+| `container.image` | the library versions that compute the cache keys |
+| `container.env_file` | the cache location (`HF_DATASETS_CACHE`) |
+| `run_name` | the frozen transforms and chat templates |
+
+To confirm the cache hit, open the training job's `<run_dir>/slurm/slurm-<id>.err`: the `Tokenizing train dataset` and `Packing train dataset` progress bars must not appear. If they do, an input in the table changed, or `datasets` warned in Step 1 that a function `couldn't be hashed properly`. Either way, the training job processes the data again from scratch.
+
+### Run in an allocation that an external orchestrator owns
+
+An external orchestrator (for example an [oellm-autoexp](https://github.com/OpenEuroLLM/oellm-autoexp) pool) can own the SLURM allocation and the restarts. In that case, do not submit `job.sh`. Its requeue and resubmission commands act on the allocation, which is not yours. Use the launch script instead:
+
+```bash
+# New run: the full submission phase (prefetch, run directory, frozen config and code), but no sbatch
+python scripts/submit.py --config configs/trl/prelude-sft.yaml --prepare-only
+
+# Run directory that already exists (for example to continue a run): only adds the launch files
+python scripts/render_launch_script.py --run-dir <run_dir>
+```
+
+Both commands write `<run_dir>/slurm/launch.sh` and a copy of `container.env_file` as `<run_dir>/slurm/launch.env`. The orchestrator runs the launch script in an srun step that has one task for each node:
+
+```bash
+srun --nodes=N --ntasks=N --ntasks-per-node=1 bash <run_dir>/slurm/launch.sh
+```
+
+- The launch script has no `#SBATCH` header, no requeue and no resubmission. It reads only the `SLURM_STEP_*` variables, so the step can be a part of a larger allocation.
+- It stops if the step does not have `slurm.num_nodes` nodes. The gradient accumulation and the checkpoints are valid for one world size only.
+- A new start of the same launch script resumes from the latest complete checkpoint in `<run_dir>/checkpoints/`.
+- The step can run as a different Unix user (the owner of the allocation). That user must be able to read the container, the model, the datasets and the cache, and to write to the run directory.
+
+An orchestrator that prepares the run directory itself calls one command for the two cases. It asks no questions, and it can be called again for the same run:
+
+```bash
+python scripts/prepare_run.py --config configs/trl/prelude-sft.yaml run_name=my-run \
+    --num-nodes 8 --gpus-per-node 4
+```
+
+- No `<run_dir>/config.yaml`: a new run, prepared as with `submit.py --prepare-only`. If the file exists: a continued run. The frozen config and code stay as they are, and only the launch files are written again.
+- `run_name` is mandatory, in the config file or as an override.
+- `--num-nodes` and `--gpus-per-node` are optional. With them, a different value in the config file is an error.
+- A config that is different from the frozen config of a continued run is an error.
+- `--check` does all checks and writes nothing.
+- The command sets `umask 002` for its own process, so the run directory is writable for the group. The job can run as a different Unix user.
+- The last line on stdout is the result: `PREPARE_RUN_RESULT {"run_dir": ..., "launch_script": ..., "new_run": ...}`. The exit code is 0 only on success.
+
+## Run SFT on MareNostrum 5 (MN5)
+
+### Local Setup
+
+Since there is no internet access on MN5, you will need to ensure that all necessary dependencies and data are available on the MN5 file system before running SFT.
+
+The following must be present on MN5 before running SFT
+1. The base model
+2. The base tokenizer
+3. The dataset
+
+Download them on a machine with internet access (for example, `hf download <repo_id> --local-dir <dir>` for the model and the tokenizer), then copy them to MN5 with `rsync` or `scp`.
+
+The container used for SFT is available in `/gpfs/projects/ehpc533/containers/post-training.sif`
+The environment to use for submitting post-training jobs can be found in `/gpfs/projects/ehpc533/environments/post-training-venv`
+
+### Configuration setup
+Now, update the environment file (`env/mn5.env`) and the sft config (`configs/trl/sft_prelude_mn5.yaml`) with your paths.
+
+In `env/mn5.env`, it is:
+```
+export HF_HOME=/your/hf/path/here
+```
+In `configs/trl/sft_prelude_mn5.yaml`, they're the following keys:
+
+```
+offline: true                          # must be true, MN5 has no internet access
+run_name: "your-run-name"              # must be set, see "Running SFT on MN5"
+container:
+  bind_mounts:
+    - /path/to/your/user
+  env_file: env/mn5.env                # path to the env file, relative to the repository root
+model:
+  name_or_path: "/path/to/your/model"
+  tokenizer_name_or_path: "/path/to/your/tokenizer/if/not/the/models/default"
+data:
+  datasets:
+    - name: "your-dataset-name"
+      path: "/path/to/your/dataset"
+      split: "train"
+      weight: 1.0
+      transform: null
+paths:
+  output_base: /path/to/your/outputs   # the run directories are created here
+slurm:
+  account: your_account                # change these if you are not in ehpc533
+  qos: your_qos
+```
+
+Notes on the paths:
+- Use absolute paths for the model, the tokenizer and the dataset. The job runs from the run directory, so relative paths do not resolve there.
+- Every path the job uses must be inside one of the `bind_mounts`: this repository, `HF_HOME`, the model, the tokenizer, the dataset and `paths.output_base`. Add more bind mounts if they are not all below one directory.
+
+### Running SFT on MN5
+Run all commands from the root of this repository. The path in `container.env_file` resolves against the root, and `submit.py` copies the code from it.
+
+First, activate the job submission environment
+```
+module load hdf5 python
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
+
+source /gpfs/projects/ehpc533/environments/post-training-venv/bin/activate
+```
+
+Then, submit the job to tokenize the dataset
+```
+python scripts/submit.py --config configs/trl/sft_prelude_mn5.yaml --tokenize-only # The first run tokenizes the dataset using a single GPU. This run will not perform SFT.
+```
+
+`submit.py` prints a review of the submission and asks for confirmation. Add `--confirm` to skip it.
+
+Wait until the tokenize job is complete (`squeue -u $USER`). Then read `<run_dir>/slurm/slurm-<job_id>.out` and check the `Tokenized dataset preview` block.
+
+Then, submit the SFT job
+```
+python scripts/submit.py --config configs/trl/sft_prelude_mn5.yaml
+```
+
+Do not change the config or `env/mn5.env` between the two jobs, except for `slurm.*`. The SFT job reuses the tokenized dataset only if `run_name`, `data.*`, `sft.*`, the model and tokenizer paths, `container.*` and `HF_HOME` are the same.
+
+### Logs
+- The job output is in `<run_dir>/slurm/slurm-<job_id>.out` and `.err`.
+- WandB runs are saved offline in the run directory. MN5 cannot sync them. Copy the run's `wandb/` directory to a machine with internet access and run `wandb sync <offline-run-dir>` there.
 
 ## 📂 Project Structure
 
@@ -196,6 +414,7 @@ Select your training strategy using `method`.
   - **Reference model**: set `dpo.ref_model_name_or_path`
     - If `null`, TRL creates an implicit copy of the active model
     - If using **ZeRO Stage 3**, consider specifying the reference model explicitly (implicit copy creation can be unstable with Stage 3)
+  - **Precomputed reference log-probs**: set `dpo.precompute_ref_log_probs: true` to score the dataset with the reference model once, before training, and free the reference model afterwards. `dpo.precompute_ref_batch_size` sets the batch size of that pass (`null` = `per_device_train_batch_size`)
 
 ### 2. Data Pipeline
 
@@ -268,6 +487,7 @@ Templates that are safe for SFT today:
 |------|--------|-------|
 | `olmo3-instruct-sft` | `allenai/OLMo-3-7B-Instruct-SFT` (HF Hub) | Use to reproduce the Instruct-SFT recipe. |
 | `olmo3-think-sft`    | `allenai/Olmo-3-7B-Think-SFT` (HF Hub)    | Use to reproduce the Think-SFT recipe. |
+| `qwen3`              | `Qwen/Qwen3-8B` (HF Hub)                  | Assistant turns whose `<think>` block the template strips stay out of the loss. |
 
 Templates that are *not* safe for SFT (kept for inference / DPO compatibility):
 
@@ -300,6 +520,35 @@ You must specify exactly one determining factor for training duration in the `tr
 - **Token-based**: `training.num_training_tokens` (steps based on total token count)
   - Only valid when `method: "sft"` and `sft.packing: true`
 
+#### Learning-rate schedule
+
+`training.lr_scheduler_type` selects a `transformers` scheduler. `training.lr_scheduler_kwargs` holds its arguments; only fields you set are forwarded. Config validation rejects a field that the selected scheduler does not accept, so a mismatch fails at submission instead of on the compute nodes. `training.warmup_steps` applies to every type except `constant`.
+
+| `lr_scheduler_type` | `lr_scheduler_kwargs` |
+|---|---|
+| `linear` (default), `constant_with_warmup`, `inverse_sqrt` | none |
+| `constant` | none; requires `warmup_steps: 0` |
+| `cosine` | `num_cycles` (default 0.5 = half cosine) |
+| `cosine_with_restarts` | `num_cycles` (integer, default 1) |
+| `polynomial` | `lr_end` (default 1e-7), `power` (default 1.0) |
+| `cosine_with_min_lr` | exactly one of `min_lr`, `min_lr_rate`; `num_cycles` |
+| `cosine_warmup_with_min_lr` | exactly one of `min_lr`, `min_lr_rate`; `warmup_lr_rate`, `num_cycles` |
+| `warmup_stable_decay` | `num_decay_steps` (required), `decay_type`, `warmup_type`, `min_lr_ratio`, `num_cycles` |
+
+**Warmup-stable-decay (WSD).** The LR warms up, stays at `learning_rate`, then decays to `min_lr_ratio * learning_rate` over the last `num_decay_steps` steps. Like `warmup_steps`, a value in (0, 1) is a ratio of the training steps and a value >= 1 is an absolute step count. A ratio needs a step budget that is known before training (`max_steps`, `num_training_samples`, or `num_training_tokens`); with `num_train_epochs`, give an absolute count. Warmup + decay must fit in the run: this is checked at submission, or at the start of training with `num_train_epochs`. `warmup_type` and `decay_type` are `linear`, `cosine` (default for decay), or `1-sqrt`. Note: with `min_lr_ratio > 0`, `transformers` starts the warmup at `min_lr_ratio * learning_rate`, not at 0.
+
+```yaml
+training:
+  max_steps: 1000
+  warmup_steps: 0.05
+  lr_scheduler_type: "warmup_stable_decay"
+  lr_scheduler_kwargs:
+    num_decay_steps: 0.2        # decay over the last 200 steps
+    decay_type: "1-sqrt"
+```
+
+`reduce_lr_on_plateau` and `greedy` are not supported: they step on evaluation metrics, and this framework runs no evaluation loop.
+
 ### 4. Infrastructure & Compute
 
 - **DeepSpeed**: configured inline under the top-level `deepspeed:` key (see the reference config below); set `deepspeed: null` to disable DeepSpeed entirely.
@@ -316,7 +565,7 @@ You must specify exactly one determining factor for training duration in the `tr
 
 - **What**: full training state (optimizer + model)
 - **Location**: `checkpoints/checkpoint-*`
-- **Logic**: training automatically resumes from the latest checkpoint found here
+- **Logic**: training automatically resumes from the latest complete checkpoint found here. A checkpoint that a stopped job did not finish (no `trainer_state.json`, or a truncated file) is ignored
 
 #### Inference checkpoints (lightweight)
 
@@ -333,7 +582,7 @@ You must specify exactly one determining factor for training duration in the `tr
 - **Debug**: `debug.enabled: true`
   Forces `report_to: none`, uses a separate output directory, and allows overwriting existing runs.
 - **Tokenize only**: `--tokenize-only` (CLI flag on `train.py` / `submit.py`)
-  Exits immediately after the trainer is initialized — dataset loading, tokenization, and packing all run, but the training loop is never entered. Useful for pretokenizing the dataset before committing to a full run. When passed to `submit.py`, the job is automatically constrained to 1 node and 1 GPU.
+  Exits immediately after the trainer is initialized — dataset loading, tokenization, and packing all run, but the training loop is never entered. Useful for pretokenizing the dataset before committing to a full run. When passed to `submit.py`, the job is automatically constrained to 1 node and 1 GPU. See [Run SFT using a pre-built container](#-run-sft-using-a-pre-built-container) for the full workflow.
 
   ```bash
   python scripts/submit.py --config configs/trl/sft.yaml --tokenize-only
@@ -458,9 +707,17 @@ training:
   effective_batch_size: 32                   # per_device * grad_accum * world_size
   per_device_train_batch_size: 8
   warmup_steps: 0.03
+  # linear | cosine | cosine_with_restarts | polynomial | constant | constant_with_warmup |
+  # inverse_sqrt | cosine_with_min_lr | cosine_warmup_with_min_lr | warmup_stable_decay
   lr_scheduler_type: "cosine_with_min_lr"
-  lr_scheduler_kwargs:                         # set to null for schedulers with no kwargs
+  lr_scheduler_kwargs:                         # only set fields are forwarded; null = no kwargs
     min_lr_rate: 0.1
+  # Warmup-stable-decay (WSD) example: constant LR after warmup, decay over the last 20%.
+  # lr_scheduler_type: "warmup_stable_decay"
+  # lr_scheduler_kwargs:
+  #   num_decay_steps: 0.2                     # (0, 1) = ratio of training steps; >= 1 = steps
+  #   decay_type: "1-sqrt"                     # linear | cosine | 1-sqrt
+  #   min_lr_ratio: 0.0
   gradient_checkpointing: true
   gradient_checkpointing_kwargs: null          # null = use TRL/Transformers defaults
   bf16: true

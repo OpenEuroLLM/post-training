@@ -56,12 +56,29 @@ class ModelConfig:
 class LRSchedulerKwargs:
     """Extra keyword arguments forwarded to the LR scheduler.
 
-    Set ``min_lr_rate`` only for schedulers that support it (e.g.
-    ``cosine_with_min_lr``).  Leave it as ``None`` for schedulers like
-    ``linear`` that do not accept this argument.
+    Only the fields that are set (not ``None``) are forwarded.  Each
+    ``lr_scheduler_type`` accepts only some fields; validation rejects the
+    others (see ``post_training.utils.lr_scheduler.LR_SCHEDULER_KWARGS``).
     """
 
+    # cosine, cosine_with_restarts (integer), cosine_with_min_lr,
+    # cosine_warmup_with_min_lr, warmup_stable_decay (cosine decay only).
+    num_cycles: float | None = None
+    # cosine_with_min_lr, cosine_warmup_with_min_lr: set exactly one of the two.
+    min_lr: float | None = None
     min_lr_rate: float | None = None
+    # cosine_warmup_with_min_lr: start of the warmup, as a ratio of the peak LR.
+    warmup_lr_rate: float | None = None
+    # polynomial
+    lr_end: float | None = None
+    power: float | None = None
+    # warmup_stable_decay.  num_decay_steps (required) uses the warmup_steps
+    # rule: a value in (0, 1) is a ratio of the training steps, a value >= 1 is
+    # an absolute number of steps.  The stable phase fills the remaining steps.
+    num_decay_steps: float | None = None
+    warmup_type: str | None = None  # linear | cosine | 1-sqrt
+    decay_type: str | None = None  # linear | cosine | 1-sqrt
+    min_lr_ratio: float | None = None
 
 
 @dataclass
@@ -72,6 +89,18 @@ class GradientCheckpointingKwargs:
     determinism_check: str = "default"
     debug: bool = False
     early_stop: bool = True
+    # Selective activation checkpointing (method 'sft', TRL >= 1.15.0): save the
+    # output of the attention operation in the forward pass, so the backward pass
+    # does not compute the attention again. Costs one tensor of the hidden size for
+    # each layer. This is a TRL key, not a torch one: it is sent only when true.
+    selective: bool = False
+    # With `selective: true`: linear modules of each decoder layer whose output is
+    # also saved, by the last part of the module name (for example ["down_proj"]).
+    # Costs one tensor of the module's output size for each layer and module. Use
+    # with FSDP, where `early_stop` must be false; with `early_stop: true` torch
+    # already skips the second computation of `down_proj`. A key of this repo, not
+    # of TRL or torch: it is never sent on.
+    selective_save_modules: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -110,7 +139,8 @@ class TrainingConfig:
             )
         },
     )
-    lr_scheduler_type: str = "cosine_with_min_lr"
+    # See post_training.utils.lr_scheduler for the supported types.
+    lr_scheduler_type: str = "linear"
     lr_scheduler_kwargs: LRSchedulerKwargs | None = field(default_factory=LRSchedulerKwargs)
     adam_beta1: float = 0.9
     adam_beta2: float = 0.999
@@ -157,6 +187,10 @@ class DPOMethodConfig:
     ref_model_name_or_path: str | None = None
     max_seq_length: int = 2048
     dataset_num_proc: int | None = None
+    # Score the dataset with the reference model once, before training, and drop the
+    # reference model afterwards. The batch size defaults to per_device_train_batch_size.
+    precompute_ref_log_probs: bool = False
+    precompute_ref_batch_size: int | None = None
 
 
 @dataclass
@@ -210,6 +244,41 @@ class AccelerateConfig:
 
 
 @dataclass
+class FSDPConfig:
+    """FSDP settings, forwarded to ``accelerate launch`` as ``--fsdp_*`` flags.
+
+    They go on the launch line, not into ``TrainingArguments``: TRL loads the
+    policy model before the ``Accelerator`` exists, and rank-0-only loading
+    (``cpu_ram_efficient_loading``) reads the launch environment at that point.
+    """
+
+    # 1 = FullyShardedDataParallel (flat params), 2 = fully_shard (per-param DTensor).
+    # Version 1 requires state_dict_type FULL_STATE_DICT (its sharded resume drops the
+    # optimizer state).
+    version: int = 2
+    # FSDP2 maps FULL_SHARD / SHARD_GRAD_OP to reshard_after_forward true / false.
+    sharding_strategy: str = "FULL_SHARD"
+    auto_wrap_policy: str = "TRANSFORMER_BASED_WRAP"
+    # null wraps the classes in the model's `_no_split_modules` (e.g. the decoder layer).
+    transformer_layer_cls_to_wrap: list[str] | None = None
+    # Only read by SIZE_BASED_WRAP; null keeps accelerate's default.
+    min_num_params: int | None = None
+    # FSDP1 only: backward_prefetch, forward_prefetch and use_orig_params.
+    backward_prefetch: str = "BACKWARD_PRE"
+    forward_prefetch: bool = False
+    # Format of the resumable checkpoints/ saves. Inference checkpoints are always full.
+    state_dict_type: str = "SHARDED_STATE_DICT"
+    use_orig_params: bool = True
+    offload_params: bool = False
+    # Must be false for method 'dpo' with version 2 (TRL never broadcasts the
+    # reference model's weights).
+    cpu_ram_efficient_loading: bool = True
+    sync_module_states: bool = True
+    # Mutually exclusive with training.gradient_checkpointing.
+    activation_checkpointing: bool = False
+
+
+@dataclass
 class LoggingConfig:
     """Logging and experiment tracking."""
 
@@ -236,6 +305,7 @@ class SlurmConfig:
     partition: str = "gpu"
     account: str | None = None
     qos: str | None = None
+    exclude: str | None = None
     num_nodes: int = 1
     gpus_per_node: int = 4
     cpus_per_task: int = 32
@@ -255,6 +325,9 @@ class DebugConfig:
 
     enabled: bool = False
     override_existing: bool = False
+    # Fingerprint weights + optimizer state at each save and verify them after a
+    # resume (see post_training/callbacks/resume_check.py).
+    resume_check: bool = False
 
 
 @dataclass
@@ -263,6 +336,14 @@ class PathsConfig:
 
     output_base: str = "outputs"
     debug_base: str = "outputs/debug"
+
+
+@dataclass
+class ThinkingConditioningConfig:
+    """Optional Qwen3 SFT instructions, with omission applied to reasoning rows."""
+
+    enable: bool = False
+    default_mode_omission_probability: float = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +367,9 @@ class PostTrainingConfig:
     training: TrainingConfig = field(default_factory=TrainingConfig)
     checkpointing: CheckpointingConfig = field(default_factory=CheckpointingConfig)
     data: DataConfig = field(default_factory=DataConfig)
+    thinking_conditioning: ThinkingConditioningConfig = field(
+        default_factory=ThinkingConditioningConfig
+    )
 
     # Method-specific (only the active method's block is used at runtime).
     sft: SFTMethodConfig = field(default_factory=SFTMethodConfig)
@@ -294,6 +378,8 @@ class PostTrainingConfig:
     # Infrastructure.
     # Inline DeepSpeed config dict. Set to null to disable DeepSpeed entirely.
     deepspeed: dict[str, Any] | None = None
+    # FSDP settings (TRL with a container only). Mutually exclusive with `deepspeed:`.
+    fsdp: FSDPConfig | None = None
     accelerate: AccelerateConfig = field(default_factory=AccelerateConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     slurm: SlurmConfig = field(default_factory=SlurmConfig)

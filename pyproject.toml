@@ -13,12 +13,12 @@ dependencies = [
     "wandb",
     "huggingface-hub",
     "psutil",
+    "datasets==5.0.0",
 ]
 
 [project.optional-dependencies]
 trl = [
     "accelerate==1.14.0",
-    "datasets==5.0.0",
     "deepspeed==0.19.2",
     "flash_attn",
     "huggingface_hub==1.21.0",

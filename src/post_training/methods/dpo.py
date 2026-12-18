@@ -12,6 +12,8 @@ from trl import DPOConfig, DPOTrainer
 
 from post_training.data.loader import load_and_mix_datasets
 from post_training.methods.common import (
+    align_generation_eos,
+    bind_inference_checkpoint_callback,
     build_callbacks,
     build_common_training_kwargs,
     build_model_init_kwargs,
@@ -26,7 +28,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _filter_dpo_rows(ds: Dataset, num_proc: int) -> Dataset:
+def _filter_dpo_rows(ds: Dataset, num_proc: int, seed: int = 42) -> Dataset:
     """Drop rows with an empty ``chosen`` or ``rejected`` field."""
     return ds.filter(
         lambda row: len(row["chosen"]) > 0 and len(row["rejected"]) > 0,
@@ -62,6 +64,8 @@ def build_dpo_trainer(config: PostTrainingConfig, run_dir: Path) -> DPOTrainer:
         loss_type=mc.loss_type,
         max_length=mc.max_seq_length,
         dataset_num_proc=mc.dataset_num_proc,
+        precompute_ref_log_probs=mc.precompute_ref_log_probs,
+        precompute_ref_batch_size=mc.precompute_ref_batch_size,
         model_init_kwargs=build_model_init_kwargs(config),
     )
 
@@ -74,5 +78,7 @@ def build_dpo_trainer(config: PostTrainingConfig, run_dir: Path) -> DPOTrainer:
         callbacks=build_callbacks(config, run_dir),
     )
     sanitize_generation_config(trainer)
+    align_generation_eos(trainer)
     prioritize_metric_callbacks(trainer)
+    bind_inference_checkpoint_callback(trainer)
     return trainer

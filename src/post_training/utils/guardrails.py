@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from post_training.utils.lr_scheduler import describe_lr_scheduler
+
 if TYPE_CHECKING:
     from post_training.config import PostTrainingConfig
 
@@ -75,6 +77,18 @@ def _deepspeed_summary(config: PostTrainingConfig) -> str:
         return "disabled"
     stage = ds.get("zero_optimization", {}).get("stage", "?") if isinstance(ds, dict) else "?"
     return f"ZeRO stage {stage}"
+
+
+def _fsdp_summary(config: PostTrainingConfig) -> str:
+    """Return a short description of the FSDP config, e.g. 'FSDP1 FULL_SHARD, ...'."""
+    fsdp = config.fsdp
+    if fsdp is None:
+        return "disabled"
+    wrap = fsdp.auto_wrap_policy
+    if wrap == "TRANSFORMER_BASED_WRAP":
+        classes = fsdp.transformer_layer_cls_to_wrap
+        wrap += f" ({', '.join(classes) if classes else 'model _no_split_modules'})"
+    return f"FSDP{fsdp.version} {fsdp.sharding_strategy}, {wrap}, {fsdp.state_dict_type}"
 
 
 # ---------------------------------------------------------------------------
@@ -207,14 +221,7 @@ def run_guardrails(config: PostTrainingConfig, run_dir: Path, tokenize_only: boo
     _row("Backend", config.backend)
     _row("Duration", _duration_summary(config))
     _row("Learning rate", f"{config.training.learning_rate:.2e}")
-    lr_sched = config.training.lr_scheduler_type
-    min_lr = (
-        config.training.lr_scheduler_kwargs.min_lr_rate
-        if config.training.lr_scheduler_kwargs
-        else None
-    )
-    lr_sched_str = lr_sched if min_lr is None else f"{lr_sched}  (min_lr_rate={min_lr})"
-    _row("LR scheduler", lr_sched_str)
+    _row("LR scheduler", describe_lr_scheduler(config))
     _row("Warmup steps", str(config.training.warmup_steps))
     batch_line, _ = _batch_summary(config, total_gpus)
     _row("Batch sizes", batch_line)
@@ -249,6 +256,7 @@ def run_guardrails(config: PostTrainingConfig, run_dir: Path, tokenize_only: boo
     # ------------------------------------------------------------------
     _section("Training (Distributed)")
     _row("DeepSpeed", _deepspeed_summary(config))
+    _row("FSDP", _fsdp_summary(config))
     _row("Mixed precision", config.accelerate.mixed_precision)
     _row("Dynamo backend", config.accelerate.dynamo_backend)
     _row("RDZV backend", config.accelerate.rdzv_backend)
