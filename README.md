@@ -573,6 +573,8 @@ training:
 - **Location**: `inference_checkpoints/step-*`
 - **Config**: `checkpointing.inference_checkpoint_steps` (set to `null` to disable)
 
+To combine compatible cooldown exports on CPU, see [Checkpoint merging](docs/checkpoint-merging.md).
+
 ### 6. Environment Modes
 
 - **Offline**: `offline: true`

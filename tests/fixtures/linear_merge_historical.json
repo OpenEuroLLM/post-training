@@ -1,0 +1,24 @@
+{
+  "historical_owner": "OpenEuroLLM/post-training-hub",
+  "revision": "34f57176b7bb82cb1e7292ae066870ab6a6e8a4e",
+  "path": "scripts/stage2/merge_bf16_linear.py",
+  "source_sha256": "283037a652d028772cd204fbbfad7a1c39af3dee8794ee1208ef3da88d0ff96a",
+  "actual_original_entrypoint_executed": "merge_checkpoints; unmodified complete original source",
+  "weights": [
+    0.55,
+    0.25,
+    0.2
+  ],
+  "inputs": "test_merge_checkpoints.parent(index/4), replacing tensor a with historical_tensor(index)",
+  "tensor_a": "4096 deterministic finite BF16 bit patterns spanning signs/exponents per parent; no model/data download",
+  "runtime": {
+    "torch": "2.9.1+cpu",
+    "safetensors": "0.8.0"
+  },
+  "fixture": {
+    "sha256": "22251cbb365952e014860b63e522131be238cd8ded795f900ef52be8d6d6970f",
+    "bytes": 8408
+  },
+  "scope": "Output tensor arithmetic only. New native utility preserves input config/token IDs; historical tool rewrote them.",
+  "original_manifest_output_sha256": "22251cbb365952e014860b63e522131be238cd8ded795f900ef52be8d6d6970f"
+}
