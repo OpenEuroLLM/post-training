@@ -24,7 +24,6 @@ trl = [
     "transformers",
     "accelerate",
     "kernels",
-    "flash_attn",
     "liger-kernel",
     "tensorboard",
 ]

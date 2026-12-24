@@ -39,6 +39,28 @@ To include dev dependencies (required for pre-commit):
 uv sync --extra dev
 ```
 
+To include the TRL training stack:
+
+```bash
+uv sync --extra trl
+```
+
+This does not install `flash-attn` (Flash Attention 2). Add it for configs that set `attn_implementation: flash_attention_2`:
+
+```bash
+uv sync --extra trl --extra flash-attn-2
+```
+
+The `flash-attn-2` extra is pinned to one prebuilt wheel: flash-attn 2.8.3 for CUDA 12.6, torch 2.9, and Python 3.12 on Linux x86_64. For any other combination, activate your environment, print its versions, and install the matching wheel from the [wheel search page](https://mjunya.com/flash-attention-prebuild-wheels/). For example, for CUDA 13.0, torch 2.10, and Python 3.12:
+
+```bash
+python -c "import sys, torch; print(sys.version, torch.__version__)"
+uv pip install "https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.0/flash_attn-2.8.3+cu130torch2.10-cp312-cp312-linux_x86_64.whl"
+```
+
+> [!NOTE]
+> A later `uv sync` removes a wheel that you installed by hand. Without `flash-attn`, `flash_attention_2` runs on the Hub kernel `kernels-community/flash-attn2` if `kernels` is installed and the kernel can be downloaded or is cached. Otherwise the job stops with an `ImportError` when it loads the model.
+
 ### Pre-commit Hooks
 
 This project uses [pre-commit](https://pre-commit.com) with **ruff** (lint + format) and **black** (format). To install the hooks:

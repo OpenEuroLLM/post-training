@@ -3,7 +3,7 @@
 
 - [ ] high: Multi-cluster support
   - [ ] ~~Add support for configuring environments in the job script~~
-  - [ ] Remove flash attention from pyproject.toml and add instructions for installing from pre-compiled whl files
+  - [X] Remove flash attention from pyproject.toml and add instructions for installing from pre-compiled whl files
 - [ ] medium: Add configs
   - [ ] SFT/DPO for Olmo 3
 - [ ] medium: Add results
